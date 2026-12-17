@@ -299,7 +299,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   };
 
   return (
-    <section className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6 space-y-6">
+    <section className="mx-auto w-full max-w-[1280px] overflow-x-hidden px-4 py-6 sm:px-6 space-y-6">
       {/* Header & Quick Verify Action */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
@@ -353,7 +353,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         {/* Certificate Preview, Server Status & Export Controls */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className="lg:col-span-7 min-w-0 space-y-4">
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5 space-y-4">
             {/* Optional Registration / Signed-In Status Banner */}
             {!user || !userProfile ? (
@@ -711,7 +711,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
         </div>
 
         {/* Simulator Attempts Log, Chapter Progress & Sync Card */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 min-w-0 space-y-4">
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5 space-y-3">
             <h3 className="font-display text-base font-bold text-white">
               سجل محاولات المحاكاة ({stats.passedScenariosCount}/5 مجتازة)

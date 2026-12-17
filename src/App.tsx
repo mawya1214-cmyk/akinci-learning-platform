@@ -87,8 +87,8 @@ export default function App() {
       dir="rtl"
       className={
         isSimulatorTab
-          ? 'h-[100dvh] overflow-hidden flex flex-col bg-[#0B111A] text-slate-100'
-          : 'min-h-screen flex flex-col bg-[#0B111A] text-slate-100'
+          ? 'h-[100dvh] w-full max-w-[100vw] overflow-hidden flex flex-col bg-[#0B111A] text-slate-100'
+          : 'min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col bg-[#0B111A] text-slate-100'
       }
     >
       {/* Sudan Identity Hairline Top Accent */}
@@ -100,16 +100,16 @@ export default function App() {
       </div>
 
       {/* Three-Zone Top Bar */}
-      <header className="sticky top-0 z-40 shrink-0 border-b border-slate-800 bg-[#0B111A] shadow-sm">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+      <header className="sticky top-0 z-40 w-full max-w-[100vw] overflow-x-hidden shrink-0 border-b border-slate-800 bg-[#0B111A] shadow-sm">
+        <div className="mx-auto flex w-full max-w-[1400px] flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 sm:px-6 sm:py-2.5">
           {/* Zone 1: Brand Mark */}
           <button
             type="button"
             onClick={() => handleSwitchTab('lab')}
-            className="flex items-center gap-2 text-right whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex min-w-0 items-center gap-2 text-right cursor-pointer"
           >
             <PlatformEmblem avatarUrl={progress.developerAvatarDataUrl} size="sm" />
-            <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="font-display text-[13px] sm:text-lg font-extrabold tracking-tight text-white leading-tight truncate">
               منصة شباب السودان التقنية
             </span>
           </button>
@@ -144,12 +144,12 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Verify + Account + Hidden Admin Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2 min-w-0 max-w-full">
             <button
               type="button"
               onClick={() => handleGoToVerify()}
               title="التحقق من صحة شهادة"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] sm:px-2.5 sm:py-1.5 sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
                 activeTab === 'verify'
                   ? 'border-sky-500 bg-sky-950/60 text-sky-200'
                   : 'border-slate-700 bg-[#131C29] text-slate-300 hover:text-white'
@@ -163,7 +163,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSwitchTab('admin')}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] sm:px-2.5 sm:py-1.5 sm:text-xs font-bold whitespace-nowrap cursor-pointer ${
                   activeTab === 'admin'
                     ? 'border-amber-500 bg-amber-950/70 text-amber-200'
                     : 'border-amber-700/60 bg-amber-950/30 text-amber-300 hover:bg-amber-950/50'
@@ -178,27 +178,27 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openAuthModal('login')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-950/70 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/70 bg-emerald-950/40 px-2 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-xs font-semibold text-emerald-200 hover:bg-emerald-950/70 whitespace-nowrap cursor-pointer"
               >
                 <UserCheck className="h-3.5 w-3.5" />
                 <span>{accountLabel}</span>
               </button>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 sm:gap-1.5">
                 <button
                   type="button"
                   onClick={() => openAuthModal('login')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#131C29] px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:border-slate-500 hover:text-white whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#131C29] px-2 py-1 text-[11px] sm:px-2.5 sm:py-1.5 sm:text-xs font-semibold text-slate-100 hover:border-slate-500 hover:text-white whitespace-nowrap cursor-pointer"
                 >
-                  <LogIn className="h-3.5 w-3.5 text-sky-400" />
+                  <LogIn className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-400" />
                   <span>تسجيل الدخول</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => openAuthModal('register')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#007229] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#008b3d] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#007229] px-2 py-1 text-[11px] sm:px-2.5 sm:py-1.5 sm:text-xs font-semibold text-white hover:bg-[#008b3d] whitespace-nowrap cursor-pointer"
                 >
-                  <UserPlus className="h-3.5 w-3.5" />
+                  <UserPlus className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                   <span>إنشاء حساب</span>
                 </button>
               </div>
@@ -213,8 +213,8 @@ export default function App() {
       <main
         className={
           isSimulatorTab
-            ? 'flex-1 min-h-0 overflow-hidden pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0'
-            : 'flex-1 pb-8 md:pb-10'
+            ? 'flex-1 min-h-0 w-full max-w-[100vw] overflow-hidden pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0'
+            : 'flex-1 w-full max-w-[100vw] overflow-x-hidden pb-8 md:pb-10'
         }
       >
         {activeTab === 'lab' && (
@@ -265,10 +265,10 @@ export default function App() {
         {activeTab === 'admin' && <AdminDashboardView />}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (4 equal tabs across full 100% width) */}
       <nav
         aria-label="التنقل السريع على الهاتف"
-        className="fixed bottom-0 inset-x-0 z-40 flex md:hidden items-center justify-around border-t border-slate-800 bg-[#0B111A] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.65)]"
+        className="fixed bottom-0 left-0 right-0 w-full max-w-[100vw] z-40 grid grid-cols-4 md:hidden items-center border-t border-slate-800 bg-[#0B111A] px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.65)] overflow-hidden"
       >
         {[
           { id: 'lab' as const, label: 'المختبر', icon: Box },
@@ -283,12 +283,12 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => handleSwitchTab(item.id)}
-              className={`flex flex-col items-center gap-0.5 rounded-lg px-3 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex min-w-0 w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[11px] font-medium cursor-pointer ${
                 isActive ? 'text-emerald-400 font-bold' : 'text-slate-400'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{item.label}</span>
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate max-w-full">{item.label}</span>
             </button>
           );
         })}

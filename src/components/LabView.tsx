@@ -55,7 +55,7 @@ export const LabView: React.FC<LabViewProps> = ({
   };
 
   return (
-    <section aria-labelledby="lab-heading" className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
+    <section aria-labelledby="lab-heading" className="mx-auto w-full max-w-[1400px] overflow-x-hidden px-4 py-6 sm:px-6">
       {/* Header Intro Banner */}
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-slate-800 pb-5">
         <div className="max-w-3xl">
@@ -97,7 +97,7 @@ export const LabView: React.FC<LabViewProps> = ({
       {/* Two-Zone Interactive Lab Layout (65% 3D Stage / 35% Explanation Deck) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         {/* Right/Primary Stage in RTL: 3D Viewport + Controls */}
-        <div className="lg:col-span-8 flex flex-col gap-4">
+        <div className="lg:col-span-8 min-w-0 flex flex-col gap-4">
           <AkinciLabCanvas
             selectedPart={selectedPart}
             onSelectPart={(part) => setSelectedPart(part)}
@@ -298,7 +298,7 @@ export const LabView: React.FC<LabViewProps> = ({
         </div>
 
         {/* Left/Secondary Deck in RTL: Component Selector & Arabic Scientific Explanation */}
-        <aside className="lg:col-span-4 space-y-4">
+        <aside className="lg:col-span-4 min-w-0 space-y-4">
           {/* Interactive Component Picker */}
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
             <h2 className="font-display text-base font-bold text-white">

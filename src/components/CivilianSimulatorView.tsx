@@ -529,11 +529,12 @@ export const CivilianSimulatorView: React.FC<CivilianSimulatorViewProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
     renderer.shadowMap.enabled = !isSoftwareGl;
 
     const canvas = renderer.domElement;
     canvas.style.width = '100%';
+    canvas.style.maxWidth = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
     container.appendChild(canvas);
@@ -626,11 +627,11 @@ export const CivilianSimulatorView: React.FC<CivilianSimulatorViewProps> = ({
 
     const handleResize = () => {
       if (!container) return;
-      const w = Math.max(container.clientWidth, 260);
+      const w = Math.max(container.clientWidth, 240);
       const h = Math.max(container.clientHeight, 180);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      renderer.setSize(w, h, false);
     };
     const ro = new ResizeObserver(handleResize);
     ro.observe(container);
@@ -1236,7 +1237,7 @@ export const CivilianSimulatorView: React.FC<CivilianSimulatorViewProps> = ({
   return (
     <section
       aria-label="محاكي الطيران ومحطة التحكم الأرضية"
-      className="h-full flex flex-col overflow-hidden bg-[#0B111A]"
+      className="h-full w-full max-w-full flex flex-col overflow-hidden bg-[#0B111A]"
     >
       {/* TOP ~45% FIXED 3D VIEWPORT (OR FULLSCREEN OVERLAY WHEN EXPANDED) */}
       <div

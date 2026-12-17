@@ -102,7 +102,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   const prevLesson = ALL_LESSONS.find((l) => l.id === lesson.id - 1);
 
   return (
-    <section className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
+    <section className="mx-auto w-full max-w-[1400px] overflow-x-hidden px-4 py-6 sm:px-6">
       {/* Curriculum Top Strip: All 10 Free Unlocked Chapters */}
       <div className="mb-6 rounded-xl border border-slate-800 bg-[#131C29] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -150,7 +150,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
       {/* Main Active Lesson Container */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         {/* Primary Lesson Flow */}
-        <div className="lg:col-span-8 space-y-6">
+        <div className="lg:col-span-8 min-w-0 space-y-6">
           {/* 1. Lesson Header & Comprehension Level */}
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -402,7 +402,7 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
         </div>
 
         {/* Side Column: Scientific Glossary & Comprehension Summary */}
-        <aside className="lg:col-span-4 space-y-5">
+        <aside className="lg:col-span-4 min-w-0 space-y-5">
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5">
             <div className="flex items-center gap-2 mb-3">
               <BookOpen className="h-4 w-4 text-sky-400" />

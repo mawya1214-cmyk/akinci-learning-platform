@@ -243,7 +243,7 @@ export const TouchFlightStick: React.FC<TouchFlightStickProps> = ({
       {/* Side-by-side even on narrow phones for immediate multi-touch control without scrolling */}
       <div className="grid grid-cols-2 gap-2.5 items-center">
         {/* Virtual 2D Touch Joystick */}
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="flex min-w-0 flex-col items-center gap-1.5">
           <div
             ref={padRef}
             role="application"
@@ -341,7 +341,7 @@ export const TouchFlightStick: React.FC<TouchFlightStickProps> = ({
         </div>
 
         {/* Dual Vertical Engine Thrust Levers */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-slate-200">رافعات الدفع</span>
             <button

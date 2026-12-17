@@ -125,8 +125,8 @@ export const AkinciLabCanvas: React.FC<AkinciLabCanvasProps> = ({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
-    const width = Math.max(container.clientWidth, 320);
-    const height = Math.max(container.clientHeight, 260);
+    const width = Math.max(container.clientWidth, 240);
+    const height = Math.max(container.clientHeight, 240);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -143,12 +143,13 @@ export const AkinciLabCanvas: React.FC<AkinciLabCanvasProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = renderer.domElement;
     canvas.style.width = '100%';
+    canvas.style.maxWidth = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
     container.appendChild(canvas);
@@ -305,11 +306,11 @@ export const AkinciLabCanvas: React.FC<AkinciLabCanvasProps> = ({
     // Resize handling
     const handleResize = () => {
       if (!container) return;
-      const w = Math.max(container.clientWidth, 280);
+      const w = Math.max(container.clientWidth, 240);
       const h = Math.max(container.clientHeight, 240);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      renderer.setSize(w, h, false);
     };
     const resizeObserver = new ResizeObserver(handleResize);
     resizeObserver.observe(container);
@@ -416,11 +417,11 @@ export const AkinciLabCanvas: React.FC<AkinciLabCanvasProps> = ({
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-xl border border-slate-800 bg-[#0B121E] ${
+      className={`relative w-full max-w-full overflow-hidden rounded-xl border border-slate-800 bg-[#0B121E] ${
         compact ? 'h-[320px] md:h-[380px]' : 'h-[420px] md:h-[580px] lg:h-[620px]'
       }`}
     >
-      <div ref={mountRef} className="h-full w-full touch-none" />
+      <div ref={mountRef} className="h-full w-full max-w-full overflow-hidden touch-none" />
 
       {contextLost && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B121E] p-6 text-center">
