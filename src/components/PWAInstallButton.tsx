@@ -72,7 +72,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 md:bottom-4 right-4 z-40 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[#1A2536] px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-4 right-4 z-40 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[#1A2536] px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg"
     >
       <WifiOff className="h-4 w-4 text-amber-400 shrink-0" />
       <span>وضع عدم الاتصال — الدروس والمحاكاة والتقدم تعمل من الذاكرة المحلية</span>

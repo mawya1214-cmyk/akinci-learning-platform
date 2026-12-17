@@ -1420,7 +1420,7 @@ export const CivilianSimulatorView: React.FC<CivilianSimulatorViewProps> = ({
       </div>
 
       {/* BOTTOM ~55% INTERNALLY SCROLLABLE CONTROL CONSOLE */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 sm:px-4 space-y-2.5">
+      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 pt-2.5 pb-6 sm:px-4 sm:py-3 space-y-2.5">
         <div className="mx-auto max-w-[1360px] space-y-2.5">
           {/* Scenario Pass Banner */}
           {scenarioResult && (

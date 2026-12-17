@@ -100,7 +100,7 @@ export default function App() {
       </div>
 
       {/* Three-Zone Top Bar */}
-      <header className="sticky top-0 z-30 shrink-0 border-b border-slate-800 bg-[#0B111A]/95">
+      <header className="sticky top-0 z-40 shrink-0 border-b border-slate-800 bg-[#0B111A] shadow-sm">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           {/* Zone 1: Brand Mark */}
           <button
@@ -213,8 +213,8 @@ export default function App() {
       <main
         className={
           isSimulatorTab
-            ? 'flex-1 min-h-0 overflow-hidden pb-[54px] md:pb-0'
-            : 'flex-1 pb-20 md:pb-8'
+            ? 'flex-1 min-h-0 overflow-hidden pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0'
+            : 'flex-1 pb-8 md:pb-10'
         }
       >
         {activeTab === 'lab' && (
@@ -268,7 +268,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="التنقل السريع على الهاتف"
-        className="fixed bottom-0 inset-x-0 z-30 flex md:hidden items-center justify-around border-t border-slate-800 bg-[#0B111A]/95 px-2 py-1.5"
+        className="fixed bottom-0 inset-x-0 z-40 flex md:hidden items-center justify-around border-t border-slate-800 bg-[#0B111A] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.65)]"
       >
         {[
           { id: 'lab' as const, label: 'المختبر', icon: Box },
@@ -306,7 +306,7 @@ export default function App() {
 
       {/* Clean Editorial Footer (hidden in locked 100dvh simulator mode) */}
       {!isSimulatorTab && (
-        <footer className="border-t border-slate-800 bg-[#080D14] py-6 px-4 sm:px-6">
+        <footer className="border-t border-slate-800 bg-[#080D14] pt-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] px-4 sm:px-6 md:py-6">
           <div className="mx-auto flex max-w-[1400px] flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
               <span className="font-semibold text-slate-200">منصة شباب السودان التقنية</span>
