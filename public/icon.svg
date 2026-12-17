@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0B111A" />
+  <rect x="32" y="32" width="448" height="448" rx="76" fill="#131C29" stroke="#243247" stroke-width="4" />
+  <!-- Sudan Flag Geometric Ribbon Accent -->
+  <path d="M88 124 H424 V176 H88 Z" fill="#D21034" />
+  <path d="M88 176 H424 V228 H88 Z" fill="#F8FAFC" />
+  <path d="M88 228 H424 V280 H88 Z" fill="#070A0F" />
+  <path d="M424 124 L320 202 L424 280 Z" fill="#007229" />
+  <!-- Simplified UAV Aerospace Silhouette -->
+  <g transform="translate(256 340)">
+    <path d="M0 -56 L14 -12 L148 16 L148 34 L14 22 L10 72 L46 92 L46 106 L0 94 L-46 106 L-46 92 L-10 72 L-14 22 L-148 34 L-148 16 L-14 -12 Z" fill="#F8FAFC" />
+    <circle cx="-58" cy="14" r="10" fill="#007229" />
+    <circle cx="58" cy="14" r="10" fill="#007229" />
+  </g>
+</svg>

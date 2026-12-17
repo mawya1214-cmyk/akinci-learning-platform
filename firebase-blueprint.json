@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered learner profile containing personal and regional enrollment fields.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "state": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "organization": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "certificateId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "overallScore": {
+          "type": "number"
+        },
+        "passedCertificate": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "state",
+        "organization",
+        "contact",
+        "email",
+        "certificateId",
+        "overallScore",
+        "passedCertificate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentProgress": {
+      "title": "StudentProgress",
+      "description": "Synced learning progress, chapter quizzes, and flight simulator scenario results.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "chapters": {
+          "type": "object"
+        },
+        "simulatorCompleted": {
+          "type": "boolean"
+        },
+        "simulatorScenarios": {
+          "type": "object"
+        },
+        "simulatorAttempts": {
+          "type": "array"
+        },
+        "overallPct": {
+          "type": "number"
+        },
+        "simulatorAvgScore": {
+          "type": "number"
+        },
+        "passedScenariosCount": {
+          "type": "number"
+        },
+        "lastVisitedLessonId": {
+          "type": "number"
+        },
+        "migratedFromLocal": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "studentName",
+        "chapters",
+        "simulatorCompleted",
+        "simulatorScenarios",
+        "simulatorAttempts",
+        "overallPct",
+        "simulatorAvgScore",
+        "passedScenariosCount",
+        "lastVisitedLessonId",
+        "migratedFromLocal",
+        "updatedAt"
+      ]
+    },
+    "CertificateRecord": {
+      "title": "CertificateRecord",
+      "description": "Immutable public verification record for an earned certificate (no PII).",
+      "type": "object",
+      "properties": {
+        "certId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^SYEA-2026-[A-Z0-9]{6}$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "scorePct": {
+          "type": "number"
+        },
+        "issuedDateLabel": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "valid"
+          ]
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "certId",
+        "studentName",
+        "scorePct",
+        "issuedDateLabel",
+        "status",
+        "issuedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Learner registration details (name, Sudanese state, organization, contact) restricted to owner and verified admin."
+    },
+    "/progress/{uid}": {
+      "schema": {
+        "$ref": "#/entities/StudentProgress"
+      },
+      "description": "Learner curriculum and flight simulator progress restricted to owner and verified admin."
+    },
+    "/certificates/{certId}": {
+      "schema": {
+        "$ref": "#/entities/CertificateRecord"
+      },
+      "description": "Immutable verified certificate records readable by certId for public QR/ID lookup without exposing PII."
+    }
+  }
+}

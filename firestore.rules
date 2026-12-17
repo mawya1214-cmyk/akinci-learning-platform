@@ -1,0 +1,215 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCertId(certId) {
+      return certId is string
+        && certId.size() == 16
+        && certId.matches('^SYEA-2026-[A-Z0-9]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Admin Dashboard Access: strictly verified supervisor email (read-only)
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'mawya1214@gmail.com';
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'state', 'organization', 'contact',
+          'email', 'certificateId', 'overallScore', 'passedCertificate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'state', 'organization', 'contact',
+          'email', 'certificateId', 'overallScore', 'passedCertificate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 60
+        && data.organization is string && data.organization.size() >= 2 && data.organization.size() <= 100
+        && data.contact is string && data.contact.size() >= 3 && data.contact.size() <= 120
+        && data.email is string && data.email.size() <= 120
+        && data.certificateId is string && (data.certificateId == '' || isValidCertId(data.certificateId))
+        && data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100
+        && data.passedCertificate is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProgress(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'studentName', 'chapters', 'simulatorCompleted',
+          'simulatorScenarios', 'simulatorAttempts', 'overallPct',
+          'simulatorAvgScore', 'passedScenariosCount', 'lastVisitedLessonId',
+          'migratedFromLocal', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'studentName', 'chapters', 'simulatorCompleted',
+          'simulatorScenarios', 'simulatorAttempts', 'overallPct',
+          'simulatorAvgScore', 'passedScenariosCount', 'lastVisitedLessonId',
+          'migratedFromLocal', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.studentName is string && data.studentName.size() <= 100
+        && data.chapters is map && data.chapters.size() <= 12
+        && data.simulatorCompleted is bool
+        && data.simulatorScenarios is map && data.simulatorScenarios.size() <= 6
+        && data.simulatorAttempts is list && data.simulatorAttempts.size() <= 12
+        && (data.simulatorAttempts.size() == 0 || data.simulatorAttempts[0] is map)
+        && data.overallPct is number && data.overallPct >= 0 && data.overallPct <= 100
+        && data.simulatorAvgScore is number && data.simulatorAvgScore >= 0 && data.simulatorAvgScore <= 100
+        && data.passedScenariosCount is number && data.passedScenariosCount >= 0 && data.passedScenariosCount <= 5
+        && data.lastVisitedLessonId is number && data.lastVisitedLessonId >= 1 && data.lastVisitedLessonId <= 10
+        && data.migratedFromLocal is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCertificateRecord(data, certId) {
+      return data.keys().hasAll([
+          'certId', 'studentName', 'scorePct', 'issuedDateLabel', 'status', 'issuedAt'
+        ])
+        && data.keys().hasOnly([
+          'certId', 'studentName', 'scorePct', 'issuedDateLabel', 'status', 'issuedAt'
+        ])
+        && data.certId is string && data.certId == certId && isValidCertId(data.certId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100
+        && data.scorePct is number && data.scorePct >= 80 && data.scorePct <= 100
+        && data.issuedDateLabel is string && data.issuedDateLabel.size() >= 4 && data.issuedDateLabel.size() <= 40
+        && data.status is string && data.status == 'valid'
+        && data.issuedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1) users/{uid}: Learner reads & updates own profile only; admin read-only
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().certificateId == ''
+        && incoming().passedCertificate == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Edit learner profile details (certificate lock stays intact)
+          (
+            incoming().certificateId == existing().certificateId
+            && incoming().passedCertificate == existing().passedCertificate
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'state', 'organization', 'contact', 'email', 'overallScore', 'updatedAt'
+            ])
+          )
+          ||
+          // Action B: One-time atomic certificate issuance link
+          (
+            existing().certificateId == ''
+            && existing().passedCertificate == false
+            && isValidCertId(incoming().certificateId)
+            && incoming().passedCertificate == true
+            && existsAfter(/databases/$(database)/documents/certificates/$(incoming().certificateId))
+            && getAfter(/databases/$(database)/documents/certificates/$(incoming().certificateId)).data.scorePct >= 80
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'certificateId', 'overallScore', 'passedCertificate', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 2) progress/{uid}: Learner reads & writes own curriculum/simulator progress only; admin read-only
+    match /progress/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidProgress(incoming(), uid)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidProgress(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'chapters', 'simulatorCompleted', 'simulatorScenarios',
+          'simulatorAttempts', 'overallPct', 'simulatorAvgScore',
+          'passedScenariosCount', 'lastVisitedLessonId', 'migratedFromLocal', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // 3) certificates/{certId}: Public verification read by exact certId (no PII),
+    // one-time atomic creation at >= 80%, strictly immutable (no update, no delete).
+    match /certificates/{certId} {
+      allow get: if isValidCertId(certId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidCertId(certId)
+        && isValidCertificateRecord(incoming(), certId)
+        && incoming().scorePct >= 80
+        && incoming().issuedAt == request.time
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.certificateId == ''
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.certificateId == certId
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.passedCertificate == true
+        && get(/databases/$(database)/documents/progress/$(request.auth.uid)).data.passedScenariosCount == 5
+        && get(/databases/$(database)/documents/progress/$(request.auth.uid)).data.simulatorAvgScore >= 80;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
