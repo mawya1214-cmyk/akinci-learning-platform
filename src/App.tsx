@@ -46,6 +46,11 @@ export default function App() {
   const { user, userProfile, isAdminUser, openAuthModal } = useFirebase();
   const {
     progress,
+    remoteProgress,
+    remoteProgressLoading,
+    progressSyncPending,
+    progressSyncError,
+    syncProgressNow,
     setStudentName,
     setDeveloperAvatar,
     setLastVisitedLesson,
@@ -59,7 +64,10 @@ export default function App() {
   } = useProgress();
 
   const { isInstallable, isIOS } = usePWAInstall();
-  const metrics = useMemo(() => computeProgressMetrics(progress), [progress]);
+  const metrics = useMemo(
+    () => computeProgressMetrics(user && remoteProgress ? remoteProgress : progress),
+    [user, remoteProgress, progress]
+  );
 
   const handleOpenLesson = (lessonId: number) => {
     setLastVisitedLesson(lessonId);
@@ -248,6 +256,11 @@ export default function App() {
         {activeTab === 'certificate' && (
           <CertificateView
             progress={progress}
+            remoteProgress={remoteProgress}
+            remoteProgressLoading={remoteProgressLoading}
+            progressSyncPending={progressSyncPending}
+            progressSyncError={progressSyncError}
+            onSyncProgressNow={() => syncProgressNow()}
             onUpdateStudentName={setStudentName}
             onUpdateDeveloperAvatar={setDeveloperAvatar}
             onOpenLesson={handleOpenLesson}

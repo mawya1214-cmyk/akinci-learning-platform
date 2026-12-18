@@ -22,15 +22,25 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { useFirebase } from '../contexts/FirebaseContext';
+import { parseFirestoreIssuanceError, useFirebase } from '../contexts/FirebaseContext';
 import { ALL_LESSONS } from '../data/lessons';
-import { SimulatorScenarioId, StudentProgressState } from '../types/curriculum';
+import { computeProgressMetrics } from '../hooks/useProgress';
+import {
+  FirestoreProgressRecord,
+  SimulatorScenarioId,
+  StudentProgressState,
+} from '../types/curriculum';
 import { saveCertificateCanvasAsPdf } from '../utils/pdfExport';
 import { SIMULATOR_SCENARIOS } from './CivilianSimulatorView';
 import { PlatformEmblem } from './PlatformEmblem';
 
 interface CertificateViewProps {
   progress: StudentProgressState;
+  remoteProgress: FirestoreProgressRecord | null;
+  remoteProgressLoading: boolean;
+  progressSyncPending: boolean;
+  progressSyncError: string | null;
+  onSyncProgressNow: () => Promise<FirestoreProgressRecord | null>;
   onUpdateStudentName: (name: string) => void;
   onUpdateDeveloperAvatar: (dataUrl: string | null) => void;
   onOpenLesson: (lessonId: number) => void;
@@ -49,6 +59,11 @@ const REQUIRED_SCENARIOS: SimulatorScenarioId[] = [
 
 export const CertificateView: React.FC<CertificateViewProps> = ({
   progress,
+  remoteProgress,
+  remoteProgressLoading,
+  progressSyncPending,
+  progressSyncError,
+  onSyncProgressNow,
   onUpdateStudentName,
   onUpdateDeveloperAvatar,
   onOpenLesson,
@@ -56,7 +71,17 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   onGoToVerify,
   onResetProgress,
 }) => {
-  const { user, userProfile, certificateRecord, openAuthModal } = useFirebase();
+  const {
+    user,
+    userProfile,
+    profileLoading,
+    certificateRecord,
+    certificateLoading,
+    certificateError,
+    issueCertificateAtomic,
+    refreshProfile,
+    openAuthModal,
+  } = useFirebase();
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const certificateCardRef = useRef<HTMLDivElement | null>(null);
   const lastPngRef = useRef<{ blob: Blob; dataUrl: string; fileName: string } | null>(null);
@@ -66,84 +91,175 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
     text: string;
     canRetryManualPng?: boolean;
   } | null>(null);
+  const [issuingBusy, setIssuingBusy] = useState(false);
+  const [issueError, setIssueError] = useState<{
+    code: string;
+    arabicReason: string;
+    rawMessage: string;
+  } | null>(null);
+  const [issueSuccessMsg, setIssueSuccessMsg] = useState<string | null>(null);
   const [manualSaveImageUrl, setManualSaveImageUrl] = useState<string | null>(null);
 
-  const stats = useMemo(() => {
-    let completedChapters = 0;
-    let totalQuizPoints = 0;
-    let submittedQuizzes = 0;
-    let totalStepsDone = 0;
-    let totalStepsAll = 0;
+  // Local practice metrics (used ONLY for guest preview KPIs & migration notice, NEVER for eligibility)
+  const localPracticeMetrics = useMemo(() => computeProgressMetrics(progress), [progress]);
 
-    ALL_LESSONS.forEach((lesson) => {
-      totalStepsAll += lesson.steps.length;
-      const cp = progress.chapters[lesson.id];
-      if (!cp) return;
-      totalStepsDone += cp.completedStepIds.length;
-      if (cp.quizSubmitted && cp.quizScore !== null) {
-        submittedQuizzes += 1;
-        totalQuizPoints += cp.quizScore;
-        if (cp.quizScore >= 60) {
-          completedChapters += 1;
+  // Single Source of Truth for eligibility: ONLY Firestore progress/{uid} + users/{uid} + certificates/{certId}
+  const eligibility = useMemo(() => {
+    const isSignedIn = Boolean(user);
+    const isProfileComplete = Boolean(
+      userProfile &&
+        (userProfile.fullName ?? '').trim().length >= 2 &&
+        (userProfile.state ?? '').trim().length >= 2 &&
+        (userProfile.organization ?? '').trim().length >= 2 &&
+        (userProfile.contact ?? '').trim().length >= 3
+    );
+    const currentCertId = userProfile?.certificateId ?? '';
+    const isCertSlotAvailable = Boolean(
+      userProfile && currentCertId === '' && userProfile.passedCertificate === false
+    );
+    const isAlreadyIssued = Boolean(
+      isSignedIn &&
+        currentCertId !== '' &&
+        certificateRecord &&
+        certificateRecord.certId === currentCertId &&
+        certificateRecord.status === 'valid'
+    );
+
+    const hasRemoteProgress = Boolean(isSignedIn && remoteProgress);
+    const remoteMetrics = remoteProgress ? computeProgressMetrics(remoteProgress) : null;
+
+    // Match firestore.rules fields literally
+    const passedScenariosCount = hasRemoteProgress
+      ? Number(remoteProgress?.passedScenariosCount ?? 0)
+      : 0;
+    const simulatorAvgScore = hasRemoteProgress
+      ? Number(remoteProgress?.simulatorAvgScore ?? 0)
+      : 0;
+    const overallPct = hasRemoteProgress
+      ? Number(remoteProgress?.overallPct ?? remoteMetrics?.overallPct ?? 0)
+      : 0;
+    const completedChapters = remoteMetrics?.completedChapters ?? 0;
+    const avgQuizScore = remoteMetrics?.avgQuizScore ?? 0;
+
+    const ch10 = hasRemoteProgress ? remoteProgress?.chapters?.['10'] : undefined;
+    const finalExamScore =
+      ch10?.quizSubmitted && ch10.quizScore !== null && ch10.quizScore !== undefined
+        ? Number(ch10.quizScore)
+        : null;
+    const finalExamPassed = Boolean(ch10?.quizSubmitted && (finalExamScore ?? 0) >= 60);
+
+    const scenarioScoresById: Record<SimulatorScenarioId, number | undefined> = {
+      takeoff: hasRemoteProgress ? remoteProgress?.simulatorScenarios?.takeoff : undefined,
+      cruise: hasRemoteProgress ? remoteProgress?.simulatorScenarios?.cruise : undefined,
+      turn: hasRemoteProgress ? remoteProgress?.simulatorScenarios?.turn : undefined,
+      fault_rtl: hasRemoteProgress ? remoteProgress?.simulatorScenarios?.fault_rtl : undefined,
+      landing: hasRemoteProgress ? remoteProgress?.simulatorScenarios?.landing : undefined,
+    };
+
+    // Literal rules checks matching firestore.rules + curriculum
+    const allScenariosPassed = hasRemoteProgress && passedScenariosCount === 5;
+    const avgScorePassed = hasRemoteProgress && simulatorAvgScore >= 80;
+    const scorePctValidForCert = Math.min(100, Math.round(simulatorAvgScore)) >= 80;
+
+    const allConditionsMet =
+      isSignedIn &&
+      isProfileComplete &&
+      hasRemoteProgress &&
+      isCertSlotAvailable &&
+      allScenariosPassed &&
+      avgScorePassed &&
+      scorePctValidForCert &&
+      finalExamPassed;
+
+    const unmetReasons: string[] = [];
+    if (!isSignedIn) {
+      unmetReasons.push('لم تسجل الدخول بحسابك بعد (التقدم المحلي لا يُصدر شهادة قبل تسجيل الدخول ومزامنته)');
+    } else {
+      if (!isProfileComplete) {
+        unmetReasons.push('بيانات التسجيل في الملف الشخصي (users) غير مكتملة (الاسم، الولاية، الجهة، وسيلة التواصل)');
+      }
+      if (!hasRemoteProgress) {
+        unmetReasons.push('مستند التقدم progress/{uid} غير محفوظ في Firestore بعد');
+      } else {
+        if (!allScenariosPassed) {
+          unmetReasons.push(
+            `اجتياز سيناريوهات المحاكاة الخمسة بنسبة 80% فأكثر (المجتاز في Firestore حالياً: ${passedScenariosCount} من 5)`
+          );
+        }
+        if (!avgScorePassed) {
+          unmetReasons.push(
+            `متوسط المحاكاة في Firestore حالياً ${simulatorAvgScore}% والمطلوب 80% فأكثر`
+          );
+        }
+        if (!finalExamPassed) {
+          unmetReasons.push(
+            finalExamScore !== null
+              ? `درجة الاختبار النهائي (الفصل 10) في Firestore هي ${finalExamScore}% والمطلوب 60% فأكثر`
+              : 'لم يُقدّم الاختبار النهائي (الفصل 10) في Firestore بعد (المطلوب 60% فأكثر)'
+          );
         }
       }
-    });
-
-    const scenarioScores = REQUIRED_SCENARIOS.map(
-      (id) => progress.simulatorScenarios?.[id] ?? 0
-    );
-    const passedScenariosCount = scenarioScores.filter((s) => s >= 80).length;
-    const completedScenariosCount = scenarioScores.filter((s) => s > 0).length;
-    const simulatorAvgScore =
-      completedScenariosCount > 0
-        ? Math.round(
-            scenarioScores.reduce((acc, s) => acc + s, 0) / REQUIRED_SCENARIOS.length
-          )
-        : 0;
-
-    const ch10 = progress.chapters[10];
-    const finalExamScore = ch10?.quizSubmitted ? (ch10.quizScore ?? null) : null;
-    const finalExamPassed = Boolean(ch10?.quizSubmitted && (ch10.quizScore ?? 0) >= 60);
-
-    const allScenariosPassed = passedScenariosCount === REQUIRED_SCENARIOS.length;
-    const allRequirementsMet = allScenariosPassed && simulatorAvgScore >= 80 && finalExamPassed;
-    const certificateUnlocked =
-      allRequirementsMet && Boolean(user && userProfile && certificateRecord?.certId);
-
-    const overallPct = Math.round(
-      ((completedChapters / ALL_LESSONS.length) * 0.5 +
-        (totalStepsAll > 0 ? totalStepsDone / totalStepsAll : 0) * 0.15 +
-        (passedScenariosCount / REQUIRED_SCENARIOS.length) * 0.35) *
-        100
-    );
-
-    const avgScore = submittedQuizzes > 0 ? Math.round(totalQuizPoints / submittedQuizzes) : 0;
+      if (userProfile && currentCertId !== '' && !certificateRecord) {
+        unmetReasons.push(
+          `الحساب مرتبط برقم شهادة (${currentCertId}) لكن سجلها في Firestore قيد التحميل أو تعذر جلبه`
+        );
+      } else if (userProfile && currentCertId === '' && userProfile.passedCertificate !== false) {
+        unmetReasons.push('حالة passedCertificate في سجل المستخدم غير متوافقة مع الإصدار الجديد');
+      }
+    }
 
     return {
-      completedChapters,
-      submittedQuizzes,
-      avgScore,
-      totalStepsDone,
-      totalStepsAll,
+      isSignedIn,
+      isProfileComplete,
+      isCertSlotAvailable,
+      currentCertId,
+      isAlreadyIssued,
+      hasRemoteProgress,
       passedScenariosCount,
-      completedScenariosCount,
       simulatorAvgScore,
+      overallPct,
+      completedChapters,
+      avgQuizScore,
       finalExamScore,
       finalExamPassed,
+      scenarioScoresById,
       allScenariosPassed,
-      allRequirementsMet,
-      certificateUnlocked,
-      overallPct: Math.min(100, overallPct),
+      avgScorePassed,
+      scorePctValidForCert,
+      allConditionsMet,
+      unmetReasons,
+      certificateUnlocked: isAlreadyIssued,
     };
-  }, [progress, user, userProfile, certificateRecord]);
+  }, [user, userProfile, certificateRecord, remoteProgress]);
 
-  const studentDisplayName =
-    certificateRecord?.studentName ||
-    userProfile?.fullName ||
-    progress.studentName.trim() ||
-    'الطالب / المتدرب الطموح';
+  // After issuance, render strictly from Firestore certificateRecord; before issuance show preview name only
+  const studentDisplayName = eligibility.certificateUnlocked
+    ? certificateRecord?.studentName || userProfile?.fullName || 'الطالب / المتدرب الطموح'
+    : userProfile?.fullName || (progress.studentName ?? '').trim() || 'الطالب / المتدرب الطموح';
 
-  const activeCertId = certificateRecord?.certId || userProfile?.certificateId || '';
+  const activeCertId = eligibility.certificateUnlocked ? certificateRecord!.certId : '';
+
+  const handleIssueCertificate = async () => {
+    if (!eligibility.allConditionsMet || issuingBusy) return;
+    setIssuingBusy(true);
+    setIssueError(null);
+    setIssueSuccessMsg(null);
+    try {
+      if (progressSyncPending) {
+        await onSyncProgressNow();
+      }
+      const issued = await issueCertificateAtomic();
+      setIssueSuccessMsg(
+        `تم إصدار الشهادة الرسمية وحفظها في Firestore برقم ${issued.certId} باسم «${issued.studentName}».`
+      );
+    } catch (err) {
+      const parsed = parseFirestoreIssuanceError(err);
+      console.error('UI Certificate issuance error:', parsed, err);
+      setIssueError(parsed);
+    } finally {
+      setIssuingBusy(false);
+    }
+  };
 
   // Generate QR code image encoding the public verification URL
   useEffect(() => {
@@ -275,7 +391,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   };
 
   const handleDownloadCertificatePng = async () => {
-    if (!stats.certificateUnlocked || actionBusy) return;
+    if (!eligibility.certificateUnlocked || actionBusy) return;
     setActionBusy('png');
     setActionFeedback(null);
     const certNumber = activeCertId || 'SYEA';
@@ -336,7 +452,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   };
 
   const handleDownloadCertificatePdf = async () => {
-    if (!stats.certificateUnlocked || actionBusy) return;
+    if (!eligibility.certificateUnlocked || actionBusy) return;
     setActionBusy('pdf');
     setActionFeedback(null);
     const certNumber = activeCertId || 'SYEA';
@@ -361,7 +477,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   };
 
   const handlePrintCertificate = async () => {
-    if (!stats.certificateUnlocked || actionBusy) return;
+    if (!eligibility.certificateUnlocked || actionBusy) return;
     setActionBusy('print');
     setActionFeedback(null);
 
@@ -507,36 +623,66 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
         </button>
       </div>
 
-      {/* 4 KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
-          <div className="text-xs text-slate-400">نسبة الإنجاز الكلية</div>
-          <div className="mt-1 font-mono-tech text-2xl font-bold text-emerald-400 tabular-nums">
-            {stats.overallPct}%
-          </div>
+      {/* 4 KPI Strip (Firestore progress/{uid} for signed-in users; local practice preview for guests) */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span>
+            {eligibility.isSignedIn
+              ? 'مصدر الأهلية والنتائج: مستند progress/{uid} المحفوظ في Firestore'
+              : 'معاينة التقدم المحلي للزائر (تُحتسب أهلية الشهادة من مستند Firestore بعد تسجيل الدخول)'}
+          </span>
+          {eligibility.isSignedIn && (
+            <button
+              type="button"
+              disabled={remoteProgressLoading}
+              onClick={() => void onSyncProgressNow()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#131C29] px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:border-sky-500 cursor-pointer disabled:opacity-60"
+            >
+              {remoteProgressLoading || progressSyncPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3 w-3" />
+              )}
+              <span>مزامنة وتحديث من Firestore</span>
+            </button>
+          )}
         </div>
-        <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
-          <div className="text-xs text-slate-400">الفصول المجتازة</div>
-          <div className="mt-1 font-mono-tech text-2xl font-bold text-white tabular-nums">
-            {stats.completedChapters} / {ALL_LESSONS.length}
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
+            <div className="text-xs text-slate-400">نسبة الإنجاز الكلية</div>
+            <div className="mt-1 font-mono-tech text-2xl font-bold text-emerald-400 tabular-nums">
+              {eligibility.isSignedIn ? eligibility.overallPct : localPracticeMetrics.overallPct}%
+            </div>
           </div>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
-          <div className="text-xs text-slate-400">متوسط نتائج الاختبارات</div>
-          <div className="mt-1 font-mono-tech text-2xl font-bold text-sky-400 tabular-nums">
-            {stats.avgScore}%
+          <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
+            <div className="text-xs text-slate-400">الفصول المجتازة</div>
+            <div className="mt-1 font-mono-tech text-2xl font-bold text-white tabular-nums">
+              {eligibility.isSignedIn
+                ? eligibility.completedChapters
+                : localPracticeMetrics.completedChapters}{' '}
+              / {ALL_LESSONS.length}
+            </div>
           </div>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
-          <div className="text-xs text-slate-400">مهام المحاكاة (≥80%)</div>
-          <div className="mt-1 font-mono-tech text-xl font-bold text-slate-100 tabular-nums">
-            {stats.passedScenariosCount} / 5 · {stats.simulatorAvgScore}%
+          <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
+            <div className="text-xs text-slate-400">متوسط نتائج الاختبارات</div>
+            <div className="mt-1 font-mono-tech text-2xl font-bold text-sky-400 tabular-nums">
+              {eligibility.isSignedIn ? eligibility.avgQuizScore : localPracticeMetrics.avgQuizScore}%
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-[#131C29] p-4">
+            <div className="text-xs text-slate-400">مهام المحاكاة (≥80%)</div>
+            <div className="mt-1 font-mono-tech text-xl font-bold text-slate-100 tabular-nums">
+              {eligibility.isSignedIn
+                ? `${eligibility.passedScenariosCount} / 5 · ${eligibility.simulatorAvgScore}%`
+                : `${localPracticeMetrics.passedScenariosCount} / 5 · ${localPracticeMetrics.simulatorAvgScore}%`}
+            </div>
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-        {/* Certificate Preview, Server Status & Export Controls */}
+        {/* Certificate Preview, Eligibility Checklist & Export Controls */}
         <div className="lg:col-span-7 min-w-0 space-y-4">
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5 space-y-4">
             {/* Optional Registration / Signed-In Status Banner */}
@@ -546,8 +692,8 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                   <LogIn className="h-4 w-4 text-sky-400 shrink-0" />
                   <span>
                     {!user
-                      ? 'التصفح والتعلم متاحان للجميع مجاناً. إنشاء الحساب اختياري لحفظ تقدمك وإصدار الشهادة الموثقة عند التخرج.'
-                      : 'أكمل نموذج بيانات المتدرب (الاسم والولاية والجهة) لتفعيل إصدار شهادتك الرسمية.'}
+                      ? 'التصفح والتعلم متاحان للجميع مجاناً. سجّل الدخول لنقل تقدمك المحلي إلى Firestore وتفعيل إصدار الشهادة الموثقة.'
+                      : 'أكمل نموذج بيانات المتدرب (الاسم والولاية والجهة ووسيلة التواصل) لتفعيل إصدار شهادتك الرسمية.'}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -599,11 +745,11 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               </div>
             )}
 
-            {/* Editable Name only before server certificate is permanently issued */}
-            {!certificateRecord && (
+            {/* Editable Preview Name only before server certificate is permanently issued */}
+            {!eligibility.certificateUnlocked && !userProfile?.certificateId && (
               <label className="block space-y-1.5">
                 <span className="text-xs font-semibold text-slate-300">
-                  اسم المتدرب للمعاينة (يُعتمد الاسم الرسمي عند إصدار الشهادة):
+                  اسم المتدرب للمعاينة (تُعتمد الشهادة الرسمية باسمك المسجل في الملف الشخصي):
                 </span>
                 <input
                   type="text"
@@ -615,85 +761,248 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               </label>
             )}
 
-            {/* Lock / Unlock Requirement Checklist */}
-            {!stats.certificateUnlocked && (
-              <div className="rounded-xl border border-amber-600/50 bg-amber-950/25 p-4 space-y-3">
-                <div className="flex items-start gap-2.5">
-                  <Lock className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
-                  <div className="text-xs leading-relaxed text-amber-100">
-                    <strong className="block text-sm text-amber-300 mb-0.5">
-                      {stats.allRequirementsMet
-                        ? 'مكتمل المتطلبات العلمية — بانتظار تسجيل الحساب لإصدار الشهادة'
-                        : 'متطلبات إصدار شهادة إتمام الدورة'}
-                    </strong>
-                    {stats.allRequirementsMet
-                      ? 'اجتزت مهام المحاكاة الخمس والاختبار النهائي! سجّل الدخول أو أنشئ حساباً وأكمل بياناتك ليتم إصدار رقم الشهادة الموثق تلقائياً.'
-                      : 'تُفتح الشهادة الرسمية تلقائياً عند استيفاء الشروط الثلاثة التالية: وجود حساب مسجل، واجتياز المهام الخمس في المحاكاة (≥80%)، واجتياز الاختبار النهائي في الفصل العاشر (≥60%).'}
+            {/* Sync / Firestore Progress / Certificate Load Errors */}
+            {progressSyncError && (
+              <div className="flex items-start justify-between gap-2 rounded-xl border border-red-600/60 bg-red-950/40 p-3.5 text-xs text-red-100">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block text-red-200">تعذر مزامنة التقدم مع Firestore:</strong>
+                    <span>{progressSyncError}</span>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void onSyncProgressNow()}
+                  className="rounded-lg border border-red-500/60 bg-[#0B111A] px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-950/60 shrink-0 cursor-pointer"
+                >
+                  إعادة المزامنة
+                </button>
+              </div>
+            )}
 
-                {/* 3 Clear Eligibility Gates */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                  <div className="flex items-center justify-between rounded-md border border-slate-800 bg-[#0B111A]/85 px-2.5 py-2">
-                    <span className="text-slate-200">1. حساب المتدرب</span>
-                    <span
-                      className={`font-bold ${
-                        user && userProfile ? 'text-emerald-400' : 'text-amber-300'
-                      }`}
-                    >
-                      {user && userProfile ? 'مكتمل ✓' : user ? 'أكمل البيانات' : 'اختياري للتعلم'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-md border border-slate-800 bg-[#0B111A]/85 px-2.5 py-2">
-                    <span className="text-slate-200">2. مهام المحاكاة</span>
-                    <span
-                      className={`font-mono-tech font-bold tabular-nums ${
-                        stats.allScenariosPassed ? 'text-emerald-400' : 'text-amber-300'
-                      }`}
-                    >
-                      {stats.passedScenariosCount}/5 (≥80%)
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-md border border-slate-800 bg-[#0B111A]/85 px-2.5 py-2">
-                    <span className="text-slate-200">3. الاختبار النهائي (ف10)</span>
-                    <span
-                      className={`font-mono-tech font-bold tabular-nums ${
-                        stats.finalExamPassed ? 'text-emerald-400' : 'text-amber-300'
-                      }`}
-                    >
-                      {stats.finalExamScore !== null ? `${stats.finalExamScore}%` : 'لم يُقدّم'}
-                    </span>
-                  </div>
+            {userProfile?.certificateId && (certificateLoading || profileLoading) && !certificateRecord && (
+              <div className="flex items-center gap-2 rounded-xl border border-sky-700/60 bg-sky-950/30 p-3.5 text-xs text-sky-100">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
+                <span>جاري تحميل بيانات الشهادة الرسمية ({userProfile.certificateId}) من Firestore...</span>
+              </div>
+            )}
+
+            {certificateError && (
+              <div className="flex items-start justify-between gap-2 rounded-xl border border-red-600/60 bg-red-950/40 p-3.5 text-xs text-red-100">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{certificateError}</span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshProfile()}
+                  className="rounded-lg border border-red-500/60 bg-[#0B111A] px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-950/60 shrink-0 cursor-pointer"
+                >
+                  إعادة التحميل
+                </button>
+              </div>
+            )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                  {SIMULATOR_SCENARIOS.map((sc) => {
-                    const score = progress.simulatorScenarios?.[sc.id];
-                    const passed = (score ?? 0) >= 80;
-                    return (
-                      <div
-                        key={sc.id}
-                        className="flex items-center justify-between rounded-md border border-slate-800 bg-[#0B111A]/80 px-2.5 py-1.5"
+            {/* Official Issuance Checklist (✓ / ✗ + Exact Firestore Values + Clear Lock Reason + Atomic Issue Button) */}
+            {!eligibility.certificateUnlocked && (
+              <div
+                className={`rounded-xl border p-4 space-y-3.5 ${
+                  eligibility.allConditionsMet
+                    ? 'border-emerald-500/60 bg-emerald-950/20'
+                    : 'border-amber-600/50 bg-amber-950/25'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    {eligibility.allConditionsMet ? (
+                      <ShieldCheck className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <Lock className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="text-xs leading-relaxed">
+                      <strong
+                        className={`block text-sm mb-0.5 ${
+                          eligibility.allConditionsMet ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
                       >
-                        <span className="truncate text-slate-200">{sc.shortTitle}</span>
+                        {eligibility.allConditionsMet
+                          ? 'جميع شروط الإصدار مستوفاة في Firestore — الشهادة جاهزة للإصدار'
+                          : 'شروط الإصدار (تُحسب من مستند progress/{uid} في Firestore فقط)'}
+                      </strong>
+
+                      {!eligibility.allConditionsMet && eligibility.unmetReasons.length > 0 ? (
+                        <div className="mt-1 space-y-1 text-amber-100">
+                          <span className="font-bold text-amber-200">سبب القفل الحالي:</span>
+                          <ul className="list-disc pr-4 space-y-0.5 text-[11px]">
+                            {eligibility.unmetReasons.map((reason, idx) => (
+                              <li key={idx}>{reason}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <span className="text-emerald-100">
+                          تم التحقق من استيفاء جميع شروط قواعد Firestore في حسابك. اضغط «إصدار
+                          الشهادة» لإنشاء السجل الرسمي وربطه بحسابك في معاملة ذرّية واحدة.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Detailed ✓ / ✗ Conditions Table */}
+                <div className="space-y-1.5 text-xs">
+                  {[
+                    {
+                      label: '1. تسجيل الدخول بحساب Firebase',
+                      ok: eligibility.isSignedIn,
+                      value: eligibility.isSignedIn
+                        ? user?.email || 'تم تسجيل الدخول'
+                        : 'غير مسجل',
+                    },
+                    {
+                      label: '2. اكتمال بيانات التسجيل (users/{uid})',
+                      ok: eligibility.isProfileComplete,
+                      value: eligibility.isProfileComplete
+                        ? `${userProfile?.fullName} — ${userProfile?.state}`
+                        : eligibility.isSignedIn
+                        ? 'بيانات الملف ناقصة'
+                        : 'بانتظار تسجيل الدخول',
+                    },
+                    {
+                      label: '3. حفظ التقدم في Firestore (progress/{uid})',
+                      ok: eligibility.hasRemoteProgress,
+                      value: remoteProgressLoading
+                        ? 'جاري الجلب والمزامنة...'
+                        : eligibility.hasRemoteProgress
+                        ? progressSyncPending
+                          ? 'محفوظ (جاري تحديث أحدث نتيجة...)'
+                          : 'محفوظ ومؤكد'
+                        : 'غير موجود في Firestore',
+                    },
+                    {
+                      label: '4. خلو السجل من شهادة سابقة (certificateId فارغ)',
+                      ok: eligibility.isCertSlotAvailable,
+                      value: !eligibility.isSignedIn
+                        ? 'بانتظار تسجيل الدخول'
+                        : eligibility.currentCertId
+                        ? `صادر برقم ${eligibility.currentCertId}`
+                        : eligibility.isCertSlotAvailable
+                        ? 'فارغ وجاهز للإصدار'
+                        : 'يتطلب إكمال الملف الشخصي',
+                    },
+                    {
+                      label: '5. اجتياز 5 سيناريوهات محاكاة بنسبة 80% فأكثر',
+                      ok: eligibility.allScenariosPassed,
+                      value: `${eligibility.passedScenariosCount} / 5 مجتازة`,
+                    },
+                    {
+                      label: '6. متوسط المحاكاة 80% فأكثر (scorePct ≥ 80)',
+                      ok: eligibility.avgScorePassed && eligibility.scorePctValidForCert,
+                      value: `${eligibility.simulatorAvgScore}% (المطلوب ≥ 80%)`,
+                    },
+                    {
+                      label: '7. اختبار الفصل الأخير (الفصل 10) بنسبة 60% فأكثر',
+                      ok: eligibility.finalExamPassed,
+                      value:
+                        eligibility.finalExamScore !== null
+                          ? `${eligibility.finalExamScore}% (المطلوب ≥ 60%)`
+                          : 'لم يُقدّم بعد',
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                        item.ok
+                          ? 'border-emerald-800/60 bg-emerald-950/25'
+                          : 'border-slate-800 bg-[#0B111A]/85'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
                         <span
-                          className={`font-mono-tech font-bold tabular-nums ${
-                            passed
-                              ? 'text-emerald-400'
-                              : score !== undefined
-                              ? 'text-amber-300'
-                              : 'text-slate-500'
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded-full font-bold ${
+                            item.ok
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : 'bg-red-500/20 text-red-400'
                           }`}
                         >
-                          {score !== undefined ? `${score}%` : 'لم تُنجز'}
+                          {item.ok ? '✓' : '✗'}
                         </span>
+                        <span className="font-semibold text-slate-200">{item.label}</span>
                       </div>
-                    );
-                  })}
+                      <span
+                        className={`font-mono-tech font-bold tabular-nums ${
+                          item.ok ? 'text-emerald-400' : 'text-amber-300'
+                        }`}
+                      >
+                        {item.value}
+                      </span>
+                    </div>
+                  ))}
                 </div>
 
+                {/* Per-Scenario Breakdown from Firestore progress/{uid} */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    نتيجة كل سيناريو في مستند Firestore (المطلوب ≥ 80% لكل سيناريو):
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                    {SIMULATOR_SCENARIOS.map((sc) => {
+                      const score = eligibility.scenarioScoresById[sc.id];
+                      const passed = (score ?? 0) >= 80;
+                      return (
+                        <div
+                          key={sc.id}
+                          className="flex items-center justify-between rounded-md border border-slate-800 bg-[#0B111A]/80 px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`font-bold shrink-0 ${
+                                passed ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {passed ? '✓' : '✗'}
+                            </span>
+                            <span className="truncate text-slate-200">{sc.shortTitle}</span>
+                          </div>
+                          <span
+                            className={`font-mono-tech font-bold tabular-nums shrink-0 mr-2 ${
+                              passed
+                                ? 'text-emerald-400'
+                                : score !== undefined
+                                ? 'text-amber-300'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {score !== undefined ? `${score}%` : 'لم تُنجز'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Explicit Atomic Issue Certificate Button + Navigation Helpers */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {!stats.allScenariosPassed && (
+                  {eligibility.allConditionsMet && (
+                    <button
+                      type="button"
+                      disabled={issuingBusy || remoteProgressLoading}
+                      onClick={() => void handleIssueCertificate()}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#007229] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-lg shadow-emerald-950/60 hover:bg-[#008b3d] disabled:opacity-60 cursor-pointer"
+                    >
+                      {issuingBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Award className="h-4 w-4 text-amber-300" />
+                      )}
+                      <span>
+                        {issuingBusy ? 'جاري إصدار الشهادة...' : 'إصدار الشهادة'}
+                      </span>
+                    </button>
+                  )}
+
+                  {!eligibility.allScenariosPassed && (
                     <button
                       type="button"
                       onClick={onGoToSimulator}
@@ -704,7 +1013,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                     </button>
                   )}
 
-                  {!stats.finalExamPassed && (
+                  {!eligibility.finalExamPassed && (
                     <button
                       type="button"
                       onClick={() => onOpenLesson(10)}
@@ -715,7 +1024,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                     </button>
                   )}
 
-                  {(!user || !userProfile) && (
+                  {(!user || !eligibility.isProfileComplete) && (
                     <>
                       {!user ? (
                         <>
@@ -743,12 +1052,49 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
                         >
                           <ShieldCheck className="h-3.5 w-3.5" />
-                          <span>إكمال التسجيل لإصدار الشهادة</span>
+                          <span>إكمال بيانات التسجيل</span>
                         </button>
                       )}
                     </>
                   )}
                 </div>
+
+                {/* Real Firestore Issuance Error Code & Arabic Explanation */}
+                {issueError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-500/70 bg-red-950/50 p-3.5 text-xs text-red-100 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-red-200">
+                        <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
+                        <span>فشل إصدار الشهادة في Firestore</span>
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="rounded bg-red-900/70 border border-red-700 px-2 py-0.5 font-mono-tech text-[11px] font-bold text-red-200"
+                      >
+                        {issueError.code}
+                      </span>
+                    </div>
+                    <p className="leading-relaxed text-red-100">{issueError.arabicReason}</p>
+                    {issueError.rawMessage && (
+                      <p dir="ltr" className="font-mono-tech text-[10px] text-red-300/80 break-all">
+                        {issueError.rawMessage}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {issueSuccessMsg && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-xl border border-emerald-500/70 bg-emerald-950/40 px-4 py-3 text-xs font-semibold text-emerald-100"
+              >
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span>{issueSuccessMsg}</span>
               </div>
             )}
 
@@ -758,7 +1104,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               className="relative overflow-hidden rounded-xl border p-6 sm:p-8 text-center"
               style={{
                 backgroundColor: '#0B1220',
-                borderColor: stats.certificateUnlocked ? '#059669' : '#334155',
+                borderColor: eligibility.certificateUnlocked ? '#059669' : '#334155',
               }}
             >
               {/* Sudan Flag Top Ribbon */}
@@ -772,7 +1118,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               </div>
 
               {/* Locked Watermark Overlay before official issuance */}
-              {!stats.certificateUnlocked && (
+              {!eligibility.certificateUnlocked && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center select-none"
@@ -792,7 +1138,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                       معاينة فقط
                     </div>
                     <div className="text-[11px] font-semibold" style={{ color: '#CBD5E1' }}>
-                      مقفلة حتى اجتياز الشروط والإصدار الرسمي
+                      مقفلة حتى استيفاء شروط Firestore والإصدار الرسمي
                     </div>
                   </div>
                 </div>
@@ -822,8 +1168,9 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                 شهادة اجتياز محاكاة الطيران التفاعلية
               </h2>
 
-              {!stats.certificateUnlocked ? (
-                <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold"
+              {!eligibility.certificateUnlocked ? (
+                <div
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold"
                   style={{
                     borderColor: 'rgba(251, 191, 36, 0.45)',
                     backgroundColor: 'rgba(120, 53, 15, 0.35)',
@@ -831,7 +1178,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                   }}
                 >
                   <Lock className="h-3 w-3" />
-                  <span>نموذج معاينة مقفل — بانتظار استيفاء شروط الإصدار</span>
+                  <span>نموذج معاينة مقفل — بانتظار الإصدار الرسمي</span>
                 </div>
               ) : null}
 
@@ -845,7 +1192,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                 {studentDisplayName}
               </div>
 
-              {stats.certificateUnlocked ? (
+              {eligibility.certificateUnlocked && certificateRecord ? (
                 <p className="mt-3 text-xs sm:text-sm leading-relaxed" style={{ color: '#CBD5E1' }}>
                   لاجتيازه مهام التدريب الخمسة في{' '}
                   <strong style={{ color: '#FFFFFF' }}>مختبر بيرقدار أقنجي التفاعلي</strong> بتقييم
@@ -854,26 +1201,26 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                     className="font-mono-tech font-bold tabular-nums"
                     style={{ color: '#FFFFFF' }}
                   >
-                    {certificateRecord?.scorePct ?? stats.simulatorAvgScore}%
+                    {certificateRecord.scorePct}%
                   </span>{' '}
                   ونسبة إنجاز كلية{' '}
                   <span
                     className="font-mono-tech font-bold tabular-nums"
                     style={{ color: '#FFFFFF' }}
                   >
-                    {stats.overallPct}%
+                    {userProfile?.overallScore ?? eligibility.overallPct}%
                   </span>
                   .
                 </p>
               ) : (
                 <p className="mt-3 text-xs sm:text-sm leading-relaxed" style={{ color: '#94A3B8' }}>
-                  نموذج معاينة — تُصدر الشهادة المعتمدة تلقائياً برقم فريد ورمز تحقق QR فور اجتياز
-                  مهام المحاكاة الخمس (≥80%) والاختبار النهائي وإتمام التسجيل.
+                  نموذج معاينة — تُصدر الشهادة المعتمدة برقم فريد ورمز تحقق QR فور استيفاء شروط
+                  Firestore والضغط على زر «إصدار الشهادة».
                 </p>
               )}
 
-              {/* Official Certificate ID & Scannable QR Code (shown only after official issuance) */}
-              {stats.certificateUnlocked && activeCertId ? (
+              {/* Official Certificate ID & Scannable QR Code (loaded strictly from Firestore certificates/{certId}) */}
+              {eligibility.certificateUnlocked && certificateRecord && activeCertId ? (
                 <div
                   className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-4 rounded-xl border p-3"
                   style={{ borderColor: '#1E293B', backgroundColor: '#131C29' }}
@@ -894,7 +1241,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                       className="font-mono-tech text-base font-bold tracking-wider"
                       style={{ color: '#6EE7B7' }}
                     >
-                      {activeCertId}
+                      {certificateRecord.certId}
                     </div>
                     <div className="text-[10px]" style={{ color: '#94A3B8' }}>
                       امسح الرمز للتحقق الفوري دون تسجيل دخول
@@ -920,15 +1267,10 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                   <strong style={{ color: '#E2E8F0' }}>معاوية إسماعيل إبراهيم</strong>
                 </span>
                 <span>
-                  {stats.certificateUnlocked ? 'تاريخ الإصدار: ' : 'حالة الشهادة: '}
+                  {eligibility.certificateUnlocked ? 'تاريخ الإصدار: ' : 'حالة الشهادة: '}
                   <strong style={{ color: '#E2E8F0' }}>
-                    {stats.certificateUnlocked
-                      ? certificateRecord?.issuedDateLabel ||
-                        new Date().toLocaleDateString('ar-SD', {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric',
-                        })
+                    {eligibility.certificateUnlocked && certificateRecord
+                      ? certificateRecord.issuedDateLabel
                       : 'معاينة مقفلة (غير صادرة بعد)'}
                   </strong>
                 </span>
@@ -940,15 +1282,15 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  disabled={!eligibility.certificateUnlocked || actionBusy !== null}
                   title={
-                    stats.certificateUnlocked
+                    eligibility.certificateUnlocked
                       ? 'تحميل الشهادة كصورة PNG عالية الدقة'
-                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                      : 'يُفعّل بعد إصدار الشهادة في Firestore'
                   }
                   onClick={() => void handleDownloadCertificatePng()}
                   className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors ${
-                    stats.certificateUnlocked && actionBusy === null
+                    eligibility.certificateUnlocked && actionBusy === null
                       ? 'bg-[#007229] hover:bg-[#008b3d] cursor-pointer'
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
@@ -963,15 +1305,15 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
 
                 <button
                   type="button"
-                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  disabled={!eligibility.certificateUnlocked || actionBusy !== null}
                   title={
-                    stats.certificateUnlocked
+                    eligibility.certificateUnlocked
                       ? 'تحميل الشهادة كملف PDF (A4 أفقي)'
-                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                      : 'يُفعّل بعد إصدار الشهادة في Firestore'
                   }
                   onClick={() => void handleDownloadCertificatePdf()}
                   className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors ${
-                    stats.certificateUnlocked && actionBusy === null
+                    eligibility.certificateUnlocked && actionBusy === null
                       ? 'bg-sky-700 hover:bg-sky-600 cursor-pointer'
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
@@ -986,15 +1328,15 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
 
                 <button
                   type="button"
-                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  disabled={!eligibility.certificateUnlocked || actionBusy !== null}
                   title={
-                    stats.certificateUnlocked
+                    eligibility.certificateUnlocked
                       ? 'طباعة الشهادة (A4 أفقي)'
-                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                      : 'يُفعّل بعد إصدار الشهادة في Firestore'
                   }
                   onClick={() => void handlePrintCertificate()}
                   className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs sm:text-sm font-medium transition-colors ${
-                    stats.certificateUnlocked && actionBusy === null
+                    eligibility.certificateUnlocked && actionBusy === null
                       ? 'border-slate-600 bg-slate-800 text-white hover:bg-slate-700 cursor-pointer'
                       : 'border-slate-800 bg-slate-900 text-slate-600 cursor-not-allowed'
                   }`}
@@ -1094,15 +1436,27 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
         <div className="lg:col-span-5 min-w-0 space-y-4">
           <div className="rounded-xl border border-slate-800 bg-[#131C29] p-5 space-y-3">
             <h3 className="font-display text-base font-bold text-white">
-              سجل محاولات المحاكاة ({stats.passedScenariosCount}/5 مجتازة)
+              سجل محاولات المحاكاة (
+              {eligibility.isSignedIn
+                ? eligibility.passedScenariosCount
+                : localPracticeMetrics.passedScenariosCount}
+              /5 مجتازة)
             </h3>
-            {progress.simulatorAttempts.length === 0 ? (
+            {(eligibility.isSignedIn
+              ? remoteProgress?.simulatorAttempts ?? []
+              : progress.simulatorAttempts ?? []
+            ).length === 0 ? (
               <p className="text-xs text-slate-400">
                 لا توجد محاولات مسجلة بعد. ابدأ بأول مهمة في تبويب «محاكاة الطيران».
               </p>
             ) : (
               <div className="space-y-2">
-                {progress.simulatorAttempts.slice(0, 6).map((att) => (
+                {(eligibility.isSignedIn
+                  ? remoteProgress?.simulatorAttempts ?? []
+                  : progress.simulatorAttempts ?? []
+                )
+                  .slice(0, 6)
+                  .map((att) => (
                   <div
                     key={att.id}
                     className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0B111A]/80 px-3 py-2 text-xs"
@@ -1144,7 +1498,9 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
             <h3 className="font-display text-base font-bold text-white">سجل الفصول العشرة</h3>
             <div className="space-y-2">
               {ALL_LESSONS.map((lesson) => {
-                const cp = progress.chapters[lesson.id];
+                const cp = eligibility.isSignedIn
+                  ? remoteProgress?.chapters?.[String(lesson.id)]
+                  : progress.chapters[lesson.id];
                 const score = cp?.quizScore;
                 const done = cp?.quizSubmitted && (score ?? 0) >= 60;
                 return (

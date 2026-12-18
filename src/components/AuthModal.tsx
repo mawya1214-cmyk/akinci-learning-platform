@@ -134,10 +134,10 @@ export const AuthModal: React.FC<{
   // Sync form fields when userProfile or Google displayName arrives
   useEffect(() => {
     if (userProfile) {
-      setFullName(userProfile.fullName);
+      setFullName(userProfile.fullName ?? '');
       setStateName(userProfile.state || SUDAN_STATES[0]);
-      setOrganization(userProfile.organization);
-      setContact(userProfile.contact);
+      setOrganization(userProfile.organization ?? '');
+      setContact(userProfile.contact ?? '');
     } else if (user) {
       setFullName((prev) => prev || user.displayName || defaultStudentName || '');
       setContact((prev) => prev || user.email || '');
@@ -171,10 +171,11 @@ export const AuthModal: React.FC<{
     }
 
     if (mode === 'register') {
-      if (fullName.trim().length < 2 || organization.trim().length < 2) {
+      const effectiveContact = contact.trim() || email.trim();
+      if (fullName.trim().length < 2 || organization.trim().length < 2 || effectiveContact.length < 3) {
         setErrorState({
           code: null,
-          explanation: 'يرجى إدخال الاسم الكامل والجهة أو المهنة (حرفان على الأقل).',
+          explanation: 'يرجى إدخال الاسم الكامل (حرفان+)، والجهة/المهنة (حرفان+)، ووسيلة التواصل (3 أحرف+).',
         });
         return;
       }
@@ -371,6 +372,7 @@ export const AuthModal: React.FC<{
                     <input
                       type="text"
                       required
+                      minLength={2}
                       maxLength={100}
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
@@ -399,6 +401,7 @@ export const AuthModal: React.FC<{
                       <input
                         type="text"
                         required
+                        minLength={2}
                         maxLength={100}
                         value={organization}
                         onChange={(e) => setOrganization(e.target.value)}
@@ -413,6 +416,7 @@ export const AuthModal: React.FC<{
                     <input
                       type="text"
                       required
+                      minLength={3}
                       maxLength={120}
                       value={contact}
                       onChange={(e) => setContact(e.target.value)}

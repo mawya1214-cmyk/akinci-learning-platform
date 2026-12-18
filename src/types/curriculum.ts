@@ -122,3 +122,18 @@ export interface CertificateRecord {
   issuedAt?: unknown;
 }
 
+export interface FirestoreProgressRecord {
+  uid: string;
+  studentName: string;
+  chapters: Record<string, ChapterProgress>;
+  simulatorCompleted: boolean;
+  simulatorScenarios: Partial<Record<SimulatorScenarioId, number>>;
+  simulatorAttempts: SimulatorAttempt[];
+  overallPct: number;
+  simulatorAvgScore: number;
+  passedScenariosCount: number;
+  lastVisitedLessonId: number;
+  migratedFromLocal: boolean;
+  updatedAt?: unknown;
+}
+
