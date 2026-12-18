@@ -1,26 +1,31 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import html2canvas from 'html2canvas';
 import QRCode from 'qrcode';
 import {
+  AlertCircle,
   Award,
   CheckCircle2,
   Download,
   FileText,
+  Loader2,
   Lock,
   LogIn,
   Plane,
   Printer,
   QrCode,
   RotateCcw,
+  Share2,
   ShieldCheck,
   Star,
   UserCheck,
   UserPlus,
   Wifi,
+  X,
 } from 'lucide-react';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { ALL_LESSONS } from '../data/lessons';
 import { SimulatorScenarioId, StudentProgressState } from '../types/curriculum';
-import { downloadCanvasAsPdf } from '../utils/pdfExport';
+import { saveCertificateCanvasAsPdf } from '../utils/pdfExport';
 import { SIMULATOR_SCENARIOS } from './CivilianSimulatorView';
 import { PlatformEmblem } from './PlatformEmblem';
 
@@ -53,6 +58,15 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
 }) => {
   const { user, userProfile, certificateRecord, openAuthModal } = useFirebase();
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const certificateCardRef = useRef<HTMLDivElement | null>(null);
+  const lastPngRef = useRef<{ blob: Blob; dataUrl: string; fileName: string } | null>(null);
+  const [actionBusy, setActionBusy] = useState<'png' | 'pdf' | 'print' | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+    canRetryManualPng?: boolean;
+  } | null>(null);
+  const [manualSaveImageUrl, setManualSaveImageUrl] = useState<string | null>(null);
 
   const stats = useMemo(() => {
     let completedChapters = 0;
@@ -94,7 +108,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
     const allScenariosPassed = passedScenariosCount === REQUIRED_SCENARIOS.length;
     const allRequirementsMet = allScenariosPassed && simulatorAvgScore >= 80 && finalExamPassed;
     const certificateUnlocked =
-      allRequirementsMet && Boolean(user && userProfile && certificateRecord);
+      allRequirementsMet && Boolean(user && userProfile && certificateRecord?.certId);
 
     const overallPct = Math.round(
       ((completedChapters / ALL_LESSONS.length) * 0.5 +
@@ -147,155 +161,325 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
       .catch(() => setQrDataUrl(null));
   }, [activeCertId]);
 
-  const renderCertificateCanvas = async (): Promise<HTMLCanvasElement | null> => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1600;
-    canvas.height = 1130;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    ctx.fillStyle = '#0B111A';
-    ctx.fillRect(0, 0, 1600, 1130);
-
-    ctx.fillStyle = '#131C29';
-    ctx.fillRect(50, 50, 1500, 1030);
-
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(65, 65, 1470, 1000);
-
-    ctx.strokeStyle = '#007229';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(82, 128, 1436, 920);
-
-    // Sudan Flag Top Accent Bar
-    ctx.fillStyle = '#D21034';
-    ctx.fillRect(65, 65, 1470, 16);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.fillRect(65, 81, 1470, 16);
-    ctx.fillStyle = '#070A0F';
-    ctx.fillRect(65, 97, 1470, 16);
-    ctx.fillStyle = '#007229';
-    ctx.beginPath();
-    ctx.moveTo(1535, 65);
-    ctx.lineTo(1375, 89);
-    ctx.lineTo(1535, 113);
-    ctx.closePath();
-    ctx.fill();
-
-    // Authority Emblem + Title
-    ctx.fillStyle = '#007229';
-    ctx.beginPath();
-    ctx.arc(800, 195, 34, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#FBBF24';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 20px Cairo, sans-serif';
-    ctx.fillText('SYEA', 800, 202);
-
-    ctx.fillStyle = '#FBBF24';
-    ctx.font = 'bold 26px Cairo, sans-serif';
-    ctx.fillText('الهيئة السودانية لتمكين الشباب', 800, 265);
-
-    ctx.fillStyle = '#10B981';
-    ctx.font = 'bold 26px Cairo, sans-serif';
-    ctx.fillText('منصة شباب السودان التقنية', 800, 305);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = 'bold 52px Cairo, sans-serif';
-    ctx.fillText('شهادة اجتياز محاكاة الطيران التفاعلية', 800, 385);
-
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '26px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('تشهد المنصة والهيئة بأن المتدرب / الطالب:', 800, 455);
-
-    ctx.fillStyle = '#38BDF8';
-    ctx.font = 'bold 54px Cairo, sans-serif';
-    ctx.fillText(studentDisplayName, 800, 535);
-
-    ctx.fillStyle = '#E2E8F0';
-    ctx.font = '27px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(
-      'قد أتم بنجاح جميع سيناريوهات التدريب الخمسة في مختبر بيرقدار أقنجي التفاعلي',
-      800,
-      615
-    );
-    ctx.fillText(
-      `بنسبة تقييم محاكاة ${certificateRecord?.scorePct ?? stats.simulatorAvgScore}% (اجتياز 5/5 مهام ≥80%) وإنجاز كلي ${stats.overallPct}%`,
-      800,
-      665
-    );
-
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '24px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(
-      `رقم الشهادة الموثق: ${activeCertId}   ·   متوسط الاختبارات: ${stats.avgScore}%`,
-      800,
-      735
-    );
-
-    const dateStr =
-      certificateRecord?.issuedDateLabel ||
-      new Date().toLocaleDateString('ar-SD', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      });
-
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '22px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(`تاريخ الإصدار: ${dateStr}`, 410, 870);
-    ctx.fillText('مطور المنصة: معاوية إسماعيل إبراهيم', 1190, 870);
-
-    // Draw QR code on bottom-left corner of certificate
-    if (qrDataUrl) {
-      await new Promise<void>((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(118, 828, 164, 164);
-          ctx.drawImage(img, 126, 836, 148, 148);
-          ctx.fillStyle = '#94A3B8';
-          ctx.font = '16px monospace';
-          ctx.fillText(activeCertId, 200, 1018);
-          resolve();
-        };
-        img.onerror = () => resolve();
-        img.src = qrDataUrl;
-      });
+  const captureCertificateCanvas = async (): Promise<HTMLCanvasElement> => {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    const targetEl = certificateCardRef.current;
+    if (!targetEl) {
+      throw new Error('تعذر العثور على عنصر بطاقة الشهادة في الصفحة.');
     }
 
-    ctx.fillStyle = '#10B981';
-    ctx.font = 'bold 23px Cairo, sans-serif';
-    ctx.fillText(
-      'الهيئة السودانية لتمكين الشباب — منصة شباب السودان التقنية',
-      840,
-      980
-    );
+    return html2canvas(targetEl, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: '#0b1220',
+      logging: false,
+      onclone: (clonedDoc, clonedEl) => {
+        if (clonedDoc.body) {
+          clonedDoc.body.style.backgroundColor = '#0b1220';
+          clonedDoc.body.style.color = '#f8fafc';
+        }
+        clonedDoc.querySelectorAll('style').forEach((styleTag) => {
+          const css = styleTag.textContent;
+          if (!css || !/oklch|oklab|color-mix/i.test(css)) return;
+          styleTag.textContent = css
+            .replace(/color-mix\([^;{}]*\)/gi, '#1e293b')
+            .replace(/oklch\([^)]*\)/gi, '#0b1220')
+            .replace(/oklab\([^)]*\)/gi, '#0b1220');
+        });
+        const view = clonedDoc.defaultView;
+        if (view && clonedEl) {
+          const nodes = [clonedEl, ...Array.from(clonedEl.querySelectorAll<HTMLElement>('*'))];
+          nodes.forEach((node) => {
+            const cs = view.getComputedStyle(node);
+            if (/oklch|oklab|color-mix/i.test(cs.color)) node.style.color = '#f8fafc';
+            if (/oklch|oklab|color-mix/i.test(cs.backgroundColor)) {
+              node.style.backgroundColor = 'transparent';
+            }
+            if (/oklch|oklab|color-mix/i.test(cs.borderTopColor)) node.style.borderColor = '#1e293b';
+            if (/oklch|oklab|color-mix/i.test(cs.outlineColor)) {
+              node.style.outlineColor = 'transparent';
+            }
+            if (/oklch|oklab|color-mix/i.test(cs.textDecorationColor)) {
+              node.style.textDecorationColor = 'currentColor';
+            }
+          });
+        }
+      },
+    });
+  };
 
-    return canvas;
+  const openImagePreviewForManualSave = (dataUrl: string) => {
+    const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>حفظ الشهادة</title>
+    <style>
+      body { margin: 0; padding: 20px; background: #0b1220; color: #f8fafc; font-family: Tahoma, Arial, sans-serif; text-align: center; }
+      p { margin: 0 0 14px; font-size: 16px; font-weight: bold; color: #38bdf8; }
+      img { max-width: 100%; height: auto; border-radius: 12px; border: 1px solid #334155; }
+    </style>
+  </head>
+  <body>
+    <p>اضغط مطولاً على الصورة واختر حفظ</p>
+    <img src="${dataUrl}" alt="شهادة إتمام الدورة" />
+  </body>
+</html>`;
+
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    } else {
+      setManualSaveImageUrl(dataUrl);
+    }
+  };
+
+  const runPngShareOrFallback = async (blob: Blob, dataUrl: string, fileName: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([blob], fileName, { type: 'image/png' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: 'شهادة إتمام الدورة — منصة شباب السودان التقنية',
+          });
+          setActionFeedback({
+            type: 'success',
+            text: 'تمت مشاركة/حفظ صورة الشهادة بنجاح.',
+          });
+          return;
+        }
+      }
+    } catch (shareErr) {
+      console.error('Navigator share fallback error:', shareErr);
+      if (shareErr instanceof DOMException && shareErr.name === 'AbortError') {
+        setActionFeedback({
+          type: 'info',
+          text: 'تم إلغاء المشاركة — اضغط مطولاً على الصورة أدناه واختر حفظ.',
+        });
+        openImagePreviewForManualSave(dataUrl);
+        return;
+      }
+    }
+
+    openImagePreviewForManualSave(dataUrl);
+    setActionFeedback({
+      type: 'info',
+      text: 'اضغط مطولاً على الصورة واختر حفظ.',
+    });
   };
 
   const handleDownloadCertificatePng = async () => {
-    if (!stats.certificateUnlocked) return;
-    const canvas = await renderCertificateCanvas();
-    if (!canvas) return;
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `شهادة-${activeCertId || studentDisplayName.replace(/\s+/g, '-')}.png`;
-    a.click();
+    if (!stats.certificateUnlocked || actionBusy) return;
+    setActionBusy('png');
+    setActionFeedback(null);
+    const certNumber = activeCertId || 'SYEA';
+    const fileName = `certificate-${certNumber}.png`;
+
+    try {
+      const canvas = await captureCertificateCanvas();
+      const dataUrl = canvas.toDataURL('image/png');
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((result) => {
+          if (result) resolve(result);
+          else reject(new Error('فشل تحويل الشهادة إلى صورة PNG عبر canvas.toBlob.'));
+        }, 'image/png');
+      });
+
+      lastPngRef.current = { blob, dataUrl, fileName };
+
+      let anchorSucceeded = false;
+      try {
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        if ('download' in anchor) {
+          anchor.href = objectUrl;
+          anchor.download = fileName;
+          anchor.rel = 'noopener';
+          anchor.style.display = 'none';
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+          anchorSucceeded = true;
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+        } else {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch (anchorErr) {
+        console.error('Anchor PNG download failed, trying share/preview fallback:', anchorErr);
+      }
+
+      if (anchorSucceeded) {
+        setActionFeedback({
+          type: 'success',
+          text: `تم تجهيز وتحميل صورة الشهادة (${fileName}) بنجاح.`,
+          canRetryManualPng: true,
+        });
+      } else {
+        await runPngShareOrFallback(blob, dataUrl, fileName);
+      }
+    } catch (err) {
+      console.error('Certificate PNG export error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionFeedback({
+        type: 'error',
+        text: `تعذر تحميل صورة الشهادة (PNG): ${msg}`,
+      });
+    } finally {
+      setActionBusy(null);
+    }
   };
 
   const handleDownloadCertificatePdf = async () => {
-    if (!stats.certificateUnlocked) return;
-    const canvas = await renderCertificateCanvas();
-    if (!canvas) return;
-    downloadCanvasAsPdf(canvas, `شهادة-${activeCertId || studentDisplayName.replace(/\s+/g, '-')}.pdf`);
+    if (!stats.certificateUnlocked || actionBusy) return;
+    setActionBusy('pdf');
+    setActionFeedback(null);
+    const certNumber = activeCertId || 'SYEA';
+
+    try {
+      const canvas = await captureCertificateCanvas();
+      saveCertificateCanvasAsPdf(canvas, certNumber);
+      setActionFeedback({
+        type: 'success',
+        text: `تم حفظ ملف الشهادة بصيغة PDF (certificate-${certNumber}.pdf) بنجاح.`,
+      });
+    } catch (err) {
+      console.error('Certificate PDF export error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionFeedback({
+        type: 'error',
+        text: `تعذر إنشاء ملف PDF: ${msg}`,
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handlePrintCertificate = async () => {
+    if (!stats.certificateUnlocked || actionBusy) return;
+    setActionBusy('print');
+    setActionFeedback(null);
+
+    let iframe: HTMLIFrameElement | null = null;
+    try {
+      const canvas = await captureCertificateCanvas();
+      const dataUrl = canvas.toDataURL('image/png');
+
+      iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+      document.body.appendChild(iframe);
+
+      const frameWin = iframe.contentWindow;
+      const frameDoc = iframe.contentDocument || frameWin?.document;
+      if (!frameWin || !frameDoc) {
+        throw new Error('تعذر إنشاء إطار الطباعة المخفي.');
+      }
+
+      const printHtml = `<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <title>طباعة الشهادة - ${activeCertId}</title>
+    <style>
+      @page { size: A4 landscape; margin: 8mm; }
+      * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #0b1220;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      img {
+        max-width: 100%;
+        max-height: 100%;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <img id="cert-print-img" src="${dataUrl}" alt="شهادة إتمام الدورة" />
+  </body>
+</html>`;
+
+      await new Promise<void>((resolve, reject) => {
+        const timeoutId = window.setTimeout(() => {
+          reject(new Error('انتهت مهلة تحميل صورة الشهادة للطباعة.'));
+        }, 5000);
+
+        frameDoc.open();
+        frameDoc.write(printHtml);
+        frameDoc.close();
+
+        const imgEl = frameDoc.getElementById('cert-print-img') as HTMLImageElement | null;
+        if (!imgEl) {
+          window.clearTimeout(timeoutId);
+          reject(new Error('تعذر إدراج الشهادة في صفحة الطباعة.'));
+          return;
+        }
+        if (imgEl.complete) {
+          window.clearTimeout(timeoutId);
+          resolve();
+          return;
+        }
+        imgEl.onload = () => {
+          window.clearTimeout(timeoutId);
+          resolve();
+        };
+        imgEl.onerror = () => {
+          window.clearTimeout(timeoutId);
+          reject(new Error('تعذر تحميل صورة الشهادة للطباعة.'));
+        };
+      });
+
+      if (typeof frameWin.print !== 'function') {
+        throw new Error('المتصفح الحالي لا يدعم أمر الطباعة من هذا الوضع.');
+      }
+
+      frameWin.focus();
+      frameWin.print();
+
+      setActionFeedback({
+        type: 'success',
+        text: 'تم إرسال الشهادة إلى نافذة الطباعة. إذا لم تظهر نافذة الطباعة على جهازك، حمّل PDF ثم اطبعه.',
+      });
+    } catch (err) {
+      console.error('Certificate print error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionFeedback({
+        type: 'error',
+        text: `حمّل PDF ثم اطبعه (${msg})`,
+      });
+    } finally {
+      const createdFrame = iframe;
+      if (createdFrame) {
+        window.setTimeout(() => {
+          if (createdFrame.parentNode) {
+            createdFrame.parentNode.removeChild(createdFrame);
+          }
+        }, 4000);
+      }
+      setActionBusy(null);
+    }
   };
 
   return (
@@ -568,138 +752,334 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               </div>
             )}
 
-            {/* Visual Certificate Card */}
+            {/* Visual Certificate Card (hex-only palette for html2canvas compatibility + locked watermark preview) */}
             <div
-              className={`relative overflow-hidden rounded-xl border p-6 sm:p-8 text-center ${
-                stats.certificateUnlocked
-                  ? 'border-emerald-600/60 bg-[#0B111A]'
-                  : 'border-slate-800 bg-[#0B111A]/70 opacity-75'
-              }`}
+              ref={certificateCardRef}
+              className="relative overflow-hidden rounded-xl border p-6 sm:p-8 text-center"
+              style={{
+                backgroundColor: '#0B1220',
+                borderColor: stats.certificateUnlocked ? '#059669' : '#334155',
+              }}
             >
               {/* Sudan Flag Top Ribbon */}
               <div className="absolute top-0 inset-x-0 flex h-2">
-                <div className="w-1/4 bg-[#007229]" />
+                <div className="w-1/4" style={{ backgroundColor: '#007229' }} />
                 <div className="flex-1 flex flex-col">
-                  <div className="h-1/3 bg-[#D21034]" />
-                  <div className="h-1/3 bg-white" />
-                  <div className="h-1/3 bg-black" />
+                  <div className="h-1/3" style={{ backgroundColor: '#D21034' }} />
+                  <div className="h-1/3" style={{ backgroundColor: '#FFFFFF' }} />
+                  <div className="h-1/3" style={{ backgroundColor: '#070A0F' }} />
                 </div>
               </div>
 
-              <div className="mt-2 flex flex-col items-center gap-1">
-                <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/40 bg-[#131C29] px-3.5 py-1 text-[11px] font-bold text-amber-300">
-                  <Award className="h-4 w-4 text-amber-400" />
-                  <span>الهيئة السودانية لتمكين الشباب</span>
-                </div>
-                <div className="text-xs font-bold text-emerald-400">
-                  منصة شباب السودان التقنية
-                </div>
-              </div>
-
-              <h2 className="mt-2 font-display text-2xl font-extrabold text-white">
-                شهادة اجتياز محاكاة الطيران التفاعلية
-              </h2>
-              <p className="mt-3 text-xs text-slate-400">تُمنح هذه الشهادة الموثقة إلى:</p>
-              <div className="mt-1.5 font-display text-2xl font-bold text-sky-300">
-                {studentDisplayName}
-              </div>
-              <p className="mt-3 text-xs sm:text-sm leading-relaxed text-slate-300">
-                لاجتيازه مهام التدريب الخمسة في{' '}
-                <strong>مختبر بيرقدار أقنجي التفاعلي</strong> بتقييم محاكاة{' '}
-                <span className="font-mono-tech font-bold text-white tabular-nums">
-                  {certificateRecord?.scorePct ?? stats.simulatorAvgScore}%
-                </span>{' '}
-                ونسبة إنجاز كلية{' '}
-                <span className="font-mono-tech font-bold text-white tabular-nums">
-                  {stats.overallPct}%
-                </span>
-                .
-              </p>
-
-              {/* Official Certificate ID & Scannable QR Code */}
-              {activeCertId && (
-                <div className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-4 rounded-xl border border-slate-800 bg-[#131C29] p-3">
-                  {qrDataUrl && (
-                    <img
-                      src={qrDataUrl}
-                      alt={`رمز التحقق من الشهادة ${activeCertId}`}
-                      className="h-20 w-20 rounded-md bg-white p-1"
-                    />
-                  )}
-                  <div className="text-right space-y-1">
-                    <div className="text-[11px] text-slate-400">رقم التحقق الرسمي للشهادة:</div>
-                    <div className="font-mono-tech text-base font-bold tracking-wider text-emerald-300">
-                      {activeCertId}
+              {/* Locked Watermark Overlay before official issuance */}
+              {!stats.certificateUnlocked && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center select-none"
+                  style={{ backgroundColor: 'rgba(11, 18, 32, 0.42)' }}
+                >
+                  <div
+                    className="rounded-xl border-2 px-6 py-2.5 text-center -rotate-12"
+                    style={{
+                      borderColor: 'rgba(251, 191, 36, 0.55)',
+                      backgroundColor: 'rgba(19, 28, 41, 0.88)',
+                    }}
+                  >
+                    <div
+                      className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide"
+                      style={{ color: '#FBBF24' }}
+                    >
+                      معاينة فقط
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      امسح الرمز للتحقق الفوري دون تسجيل دخول
+                    <div className="text-[11px] font-semibold" style={{ color: '#CBD5E1' }}>
+                      مقفلة حتى اجتياز الشروط والإصدار الرسمي
                     </div>
                   </div>
                 </div>
               )}
 
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-4 text-xs text-slate-400">
+              <div className="mt-2 flex flex-col items-center gap-1">
+                <div
+                  className="inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold"
+                  style={{
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    backgroundColor: '#131C29',
+                    color: '#FCD34D',
+                  }}
+                >
+                  <Award className="h-4 w-4" style={{ color: '#FBBF24' }} />
+                  <span>الهيئة السودانية لتمكين الشباب</span>
+                </div>
+                <div className="text-xs font-bold" style={{ color: '#34D399' }}>
+                  منصة شباب السودان التقنية
+                </div>
+              </div>
+
+              <h2
+                className="mt-2 font-display text-2xl font-extrabold"
+                style={{ color: '#FFFFFF' }}
+              >
+                شهادة اجتياز محاكاة الطيران التفاعلية
+              </h2>
+
+              {!stats.certificateUnlocked ? (
+                <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold"
+                  style={{
+                    borderColor: 'rgba(251, 191, 36, 0.45)',
+                    backgroundColor: 'rgba(120, 53, 15, 0.35)',
+                    color: '#FDE68A',
+                  }}
+                >
+                  <Lock className="h-3 w-3" />
+                  <span>نموذج معاينة مقفل — بانتظار استيفاء شروط الإصدار</span>
+                </div>
+              ) : null}
+
+              <p className="mt-3 text-xs" style={{ color: '#94A3B8' }}>
+                تُمنح هذه الشهادة الموثقة إلى:
+              </p>
+              <div
+                className="mt-1.5 font-display text-2xl font-bold"
+                style={{ color: '#7DD3FC' }}
+              >
+                {studentDisplayName}
+              </div>
+
+              {stats.certificateUnlocked ? (
+                <p className="mt-3 text-xs sm:text-sm leading-relaxed" style={{ color: '#CBD5E1' }}>
+                  لاجتيازه مهام التدريب الخمسة في{' '}
+                  <strong style={{ color: '#FFFFFF' }}>مختبر بيرقدار أقنجي التفاعلي</strong> بتقييم
+                  محاكاة{' '}
+                  <span
+                    className="font-mono-tech font-bold tabular-nums"
+                    style={{ color: '#FFFFFF' }}
+                  >
+                    {certificateRecord?.scorePct ?? stats.simulatorAvgScore}%
+                  </span>{' '}
+                  ونسبة إنجاز كلية{' '}
+                  <span
+                    className="font-mono-tech font-bold tabular-nums"
+                    style={{ color: '#FFFFFF' }}
+                  >
+                    {stats.overallPct}%
+                  </span>
+                  .
+                </p>
+              ) : (
+                <p className="mt-3 text-xs sm:text-sm leading-relaxed" style={{ color: '#94A3B8' }}>
+                  نموذج معاينة — تُصدر الشهادة المعتمدة تلقائياً برقم فريد ورمز تحقق QR فور اجتياز
+                  مهام المحاكاة الخمس (≥80%) والاختبار النهائي وإتمام التسجيل.
+                </p>
+              )}
+
+              {/* Official Certificate ID & Scannable QR Code (shown only after official issuance) */}
+              {stats.certificateUnlocked && activeCertId ? (
+                <div
+                  className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-4 rounded-xl border p-3"
+                  style={{ borderColor: '#1E293B', backgroundColor: '#131C29' }}
+                >
+                  {qrDataUrl && (
+                    <img
+                      src={qrDataUrl}
+                      alt={`رمز التحقق من الشهادة ${activeCertId}`}
+                      className="h-20 w-20 rounded-md p-1"
+                      style={{ backgroundColor: '#FFFFFF' }}
+                    />
+                  )}
+                  <div className="text-right space-y-1">
+                    <div className="text-[11px]" style={{ color: '#94A3B8' }}>
+                      رقم التحقق الرسمي للشهادة:
+                    </div>
+                    <div
+                      className="font-mono-tech text-base font-bold tracking-wider"
+                      style={{ color: '#6EE7B7' }}
+                    >
+                      {activeCertId}
+                    </div>
+                    <div className="text-[10px]" style={{ color: '#94A3B8' }}>
+                      امسح الرمز للتحقق الفوري دون تسجيل دخول
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="mt-4 flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs"
+                  style={{ borderColor: '#1E293B', backgroundColor: '#131C29', color: '#94A3B8' }}
+                >
+                  <Lock className="h-4 w-4 shrink-0" style={{ color: '#FBBF24' }} />
+                  <span>رقم الشهادة الفريد (SYEA-2026-XXXXXX) ورمز QR يظهران بعد الإصدار الفعلي</span>
+                </div>
+              )}
+
+              <div
+                className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t pt-4 text-xs"
+                style={{ borderColor: '#1E293B', color: '#94A3B8' }}
+              >
                 <span>
-                  المطور: <strong className="text-slate-200">معاوية إسماعيل إبراهيم</strong>
+                  المطور:{' '}
+                  <strong style={{ color: '#E2E8F0' }}>معاوية إسماعيل إبراهيم</strong>
                 </span>
                 <span>
-                  تاريخ الإصدار:{' '}
-                  <strong className="text-slate-200">
-                    {certificateRecord?.issuedDateLabel ||
-                      new Date().toLocaleDateString('ar-SD', {
-                        year: 'numeric',
-                        month: 'short',
-                        day: 'numeric',
-                      })}
+                  {stats.certificateUnlocked ? 'تاريخ الإصدار: ' : 'حالة الشهادة: '}
+                  <strong style={{ color: '#E2E8F0' }}>
+                    {stats.certificateUnlocked
+                      ? certificateRecord?.issuedDateLabel ||
+                        new Date().toLocaleDateString('ar-SD', {
+                          year: 'numeric',
+                          month: 'short',
+                          day: 'numeric',
+                        })
+                      : 'معاينة مقفلة (غير صادرة بعد)'}
                   </strong>
                 </span>
               </div>
             </div>
 
-            {/* Download PNG, PDF & Print Actions */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={!stats.certificateUnlocked}
-                onClick={() => void handleDownloadCertificatePng()}
-                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white ${
-                  stats.certificateUnlocked
-                    ? 'bg-[#007229] hover:bg-[#008b3d] cursor-pointer'
-                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                }`}
-              >
-                <Download className="h-4 w-4" />
-                <span>تحميل صورة (PNG)</span>
-              </button>
+            {/* Download PNG, PDF & Print Actions (enabled strictly after official issuance) */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  title={
+                    stats.certificateUnlocked
+                      ? 'تحميل الشهادة كصورة PNG عالية الدقة'
+                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                  }
+                  onClick={() => void handleDownloadCertificatePng()}
+                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors ${
+                    stats.certificateUnlocked && actionBusy === null
+                      ? 'bg-[#007229] hover:bg-[#008b3d] cursor-pointer'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  {actionBusy === 'png' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  <span>{actionBusy === 'png' ? 'جاري تجهيز PNG...' : 'تحميل صورة (PNG)'}</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={!stats.certificateUnlocked}
-                onClick={() => void handleDownloadCertificatePdf()}
-                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white ${
-                  stats.certificateUnlocked
-                    ? 'bg-sky-700 hover:bg-sky-600 cursor-pointer'
-                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                }`}
-              >
-                <FileText className="h-4 w-4" />
-                <span>تحميل ملف (PDF)</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  title={
+                    stats.certificateUnlocked
+                      ? 'تحميل الشهادة كملف PDF (A4 أفقي)'
+                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                  }
+                  onClick={() => void handleDownloadCertificatePdf()}
+                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition-colors ${
+                    stats.certificateUnlocked && actionBusy === null
+                      ? 'bg-sky-700 hover:bg-sky-600 cursor-pointer'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  {actionBusy === 'pdf' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <FileText className="h-4 w-4" />
+                  )}
+                  <span>{actionBusy === 'pdf' ? 'جاري إنشاء PDF...' : 'تحميل ملف (PDF)'}</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={!stats.certificateUnlocked}
-                onClick={() => window.print()}
-                className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs sm:text-sm font-medium ${
-                  stats.certificateUnlocked
-                    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer'
-                    : 'border-slate-800 bg-slate-900 text-slate-600 cursor-not-allowed'
-                }`}
-              >
-                <Printer className="h-4 w-4" />
-                <span>طباعة</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={!stats.certificateUnlocked || actionBusy !== null}
+                  title={
+                    stats.certificateUnlocked
+                      ? 'طباعة الشهادة (A4 أفقي)'
+                      : 'يُفعّل بعد استيفاء الشروط وإصدار رقم الشهادة'
+                  }
+                  onClick={() => void handlePrintCertificate()}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs sm:text-sm font-medium transition-colors ${
+                    stats.certificateUnlocked && actionBusy === null
+                      ? 'border-slate-600 bg-slate-800 text-white hover:bg-slate-700 cursor-pointer'
+                      : 'border-slate-800 bg-slate-900 text-slate-600 cursor-not-allowed'
+                  }`}
+                >
+                  {actionBusy === 'print' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Printer className="h-4 w-4" />
+                  )}
+                  <span>{actionBusy === 'print' ? 'جاري تحضير الطباعة...' : 'طباعة'}</span>
+                </button>
+              </div>
+
+              {actionFeedback && (
+                <div
+                  role="status"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs ${
+                    actionFeedback.type === 'success'
+                      ? 'border-emerald-600/60 bg-emerald-950/40 text-emerald-100'
+                      : actionFeedback.type === 'error'
+                      ? 'border-red-600/60 bg-red-950/40 text-red-100'
+                      : 'border-sky-600/60 bg-sky-950/40 text-sky-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {actionFeedback.type === 'success' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    ) : (
+                      <AlertCircle
+                        className={`h-4 w-4 shrink-0 ${
+                          actionFeedback.type === 'error' ? 'text-red-400' : 'text-sky-400'
+                        }`}
+                      />
+                    )}
+                    <span>{actionFeedback.text}</span>
+                  </div>
+
+                  {actionFeedback.canRetryManualPng && lastPngRef.current && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const saved = lastPngRef.current;
+                        if (saved) {
+                          void runPngShareOrFallback(saved.blob, saved.dataUrl, saved.fileName);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-[#0B111A] px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-slate-900 cursor-pointer"
+                    >
+                      <Share2 className="h-3 w-3" />
+                      <span>لم يبدأ التنزيل؟ حفظ/مشاركة الصورة</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+
+            {/* Inline Fallback Image Modal if popup window is blocked */}
+            {manualSaveImageUrl && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+              >
+                <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-[#131C29] p-4 sm:p-5 space-y-3 text-center">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-sky-300">
+                      اضغط مطولاً على الصورة واختر حفظ
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setManualSaveImageUrl(null)}
+                      aria-label="إغلاق المعاينة"
+                      className="rounded-lg border border-slate-700 bg-[#0B111A] p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <img
+                    src={manualSaveImageUrl}
+                    alt="صورة الشهادة للحفظ"
+                    className="w-full rounded-xl border border-slate-700"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           <PlatformEmblem
