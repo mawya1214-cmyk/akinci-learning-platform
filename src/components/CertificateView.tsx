@@ -36,7 +36,6 @@ import {
 } from '../types/curriculum';
 import { saveCertificateCanvasAsPdf } from '../utils/pdfExport';
 import { SIMULATOR_SCENARIOS } from './CivilianSimulatorView';
-import { PlatformEmblem } from './PlatformEmblem';
 
 interface CertificateViewProps {
   progress: StudentProgressState;
@@ -48,7 +47,6 @@ interface CertificateViewProps {
   progressSyncErrorInfo: ProgressSyncErrorInfo | null;
   onSyncProgressNow: () => Promise<FirestoreProgressRecord | null>;
   onUpdateStudentName: (name: string) => void;
-  onUpdateDeveloperAvatar: (dataUrl: string | null) => void;
   onOpenLesson: (lessonId: number) => void;
   onGoToSimulator: () => void;
   onGoToVerify: (certId?: string) => void;
@@ -73,7 +71,6 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   progressSyncErrorInfo,
   onSyncProgressNow,
   onUpdateStudentName,
-  onUpdateDeveloperAvatar,
   onOpenLesson,
   onGoToSimulator,
   onGoToVerify,
@@ -1579,13 +1576,6 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
               </div>
             )}
           </div>
-
-          <PlatformEmblem
-            size="lg"
-            avatarUrl={progress.developerAvatarDataUrl}
-            onUploadAvatar={onUpdateDeveloperAvatar}
-            allowUpload={true}
-          />
         </div>
 
         {/* Simulator Attempts Log, Chapter Progress & Sync Card */}

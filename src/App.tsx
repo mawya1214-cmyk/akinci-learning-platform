@@ -54,7 +54,6 @@ export default function App() {
     progressSyncErrorInfo,
     syncProgressNow,
     setStudentName,
-    setDeveloperAvatar,
     setLastVisitedLesson,
     toggleStepCompletion,
     markStepCompleted,
@@ -266,7 +265,6 @@ export default function App() {
             progressSyncErrorInfo={progressSyncErrorInfo}
             onSyncProgressNow={() => syncProgressNow()}
             onUpdateStudentName={setStudentName}
-            onUpdateDeveloperAvatar={setDeveloperAvatar}
             onOpenLesson={handleOpenLesson}
             onGoToSimulator={() => handleSwitchTab('simulator')}
             onGoToVerify={handleGoToVerify}
