@@ -49,7 +49,9 @@ export default function App() {
     remoteProgress,
     remoteProgressLoading,
     progressSyncPending,
+    progressSyncStatus,
     progressSyncError,
+    progressSyncErrorInfo,
     syncProgressNow,
     setStudentName,
     setDeveloperAvatar,
@@ -259,7 +261,9 @@ export default function App() {
             remoteProgress={remoteProgress}
             remoteProgressLoading={remoteProgressLoading}
             progressSyncPending={progressSyncPending}
+            progressSyncStatus={progressSyncStatus}
             progressSyncError={progressSyncError}
+            progressSyncErrorInfo={progressSyncErrorInfo}
             onSyncProgressNow={() => syncProgressNow()}
             onUpdateStudentName={setStudentName}
             onUpdateDeveloperAvatar={setDeveloperAvatar}

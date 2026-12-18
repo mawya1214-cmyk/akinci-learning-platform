@@ -24,7 +24,11 @@ import {
 } from 'lucide-react';
 import { parseFirestoreIssuanceError, useFirebase } from '../contexts/FirebaseContext';
 import { ALL_LESSONS } from '../data/lessons';
-import { computeProgressMetrics } from '../hooks/useProgress';
+import {
+  computeProgressMetrics,
+  ProgressSyncErrorInfo,
+  ProgressSyncStatus,
+} from '../hooks/useProgress';
 import {
   FirestoreProgressRecord,
   SimulatorScenarioId,
@@ -39,7 +43,9 @@ interface CertificateViewProps {
   remoteProgress: FirestoreProgressRecord | null;
   remoteProgressLoading: boolean;
   progressSyncPending: boolean;
+  progressSyncStatus: ProgressSyncStatus;
   progressSyncError: string | null;
+  progressSyncErrorInfo: ProgressSyncErrorInfo | null;
   onSyncProgressNow: () => Promise<FirestoreProgressRecord | null>;
   onUpdateStudentName: (name: string) => void;
   onUpdateDeveloperAvatar: (dataUrl: string | null) => void;
@@ -62,7 +68,9 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   remoteProgress,
   remoteProgressLoading,
   progressSyncPending,
+  progressSyncStatus,
   progressSyncError,
+  progressSyncErrorInfo,
   onSyncProgressNow,
   onUpdateStudentName,
   onUpdateDeveloperAvatar,
@@ -160,16 +168,66 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
     const allScenariosPassed = hasRemoteProgress && passedScenariosCount === 5;
     const avgScorePassed = hasRemoteProgress && simulatorAvgScore >= 80;
     const scorePctValidForCert = Math.min(100, Math.round(simulatorAvgScore)) >= 80;
-
-    const allConditionsMet =
-      isSignedIn &&
-      isProfileComplete &&
+    const allProgressConditionsMet =
       hasRemoteProgress &&
-      isCertSlotAvailable &&
       allScenariosPassed &&
       avgScorePassed &&
       scorePctValidForCert &&
       finalExamPassed;
+
+    const allConditionsMet =
+      isSignedIn &&
+      isProfileComplete &&
+      isCertSlotAvailable &&
+      allProgressConditionsMet;
+
+    // Never disable the issuance button because of a stuck sync state:
+    // Allow click if signed in + profile complete + no previous cert +
+    // either Firestore progress meets all requirements OR local progress meets all requirements (will sync & verify with direct getDoc) OR remote progress has not loaded yet.
+    const canAttemptIssue =
+      isSignedIn &&
+      isProfileComplete &&
+      !currentCertId &&
+      Boolean(userProfile && userProfile.passedCertificate === false) &&
+      (allProgressConditionsMet ||
+        localPracticeMetrics.eligibleForCertificate ||
+        !hasRemoteProgress);
+
+    let issueDisabledReason: string | null = null;
+    if (issuingBusy) {
+      issueDisabledReason = 'جاري تنفيذ معاملة إصدار الشهادة في Firestore...';
+    } else if (!isSignedIn) {
+      issueDisabledReason = 'يلزم تسجيل الدخول بحساب Firebase أولاً.';
+    } else if (!userProfile) {
+      issueDisabledReason = 'يلزم إنشاء وإكمال ملف المتدرب (users) أولاً.';
+    } else if (!isProfileComplete) {
+      issueDisabledReason =
+        'بيانات التسجيل ناقصة (أكمل الاسم، الولاية، الجهة، ووسيلة التواصل).';
+    } else if (currentCertId !== '') {
+      issueDisabledReason = `تم إصدار شهادة مسبقاً لهذا الحساب برقم ${currentCertId}.`;
+    } else if (userProfile.passedCertificate !== false) {
+      issueDisabledReason =
+        'حقل passedCertificate في سجل المستخدم ليس false بينما certificateId فارغ.';
+    } else if (!allProgressConditionsMet && !localPracticeMetrics.eligibleForCertificate) {
+      const missingParts: string[] = [];
+      if (!allScenariosPassed) {
+        missingParts.push(`اجتياز 5 سيناريوهات محاكاة بنسبة 80% فأكثر (${passedScenariosCount}/5)`);
+      }
+      if (!avgScorePassed) {
+        missingParts.push(`متوسط المحاكاة ≥ 80% (الحالي: ${simulatorAvgScore}%)`);
+      }
+      if (!finalExamPassed) {
+        missingParts.push(
+          finalExamScore !== null
+            ? `اجتياز اختبار الفصل 10 بنسبة ≥ 60% (الحالي: ${finalExamScore}%)`
+            : 'تقديم اختبار الفصل 10 بنسبة ≥ 60%'
+        );
+      }
+      issueDisabledReason =
+        missingParts.length > 0
+          ? `يجب استيفاء الشروط التدريبية أولاً: ${missingParts.join('، ')}.`
+          : 'مستند التقدم في Firestore غير مستوفٍ للشروط بعد.';
+    }
 
     const unmetReasons: string[] = [];
     if (!isSignedIn) {
@@ -179,7 +237,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
         unmetReasons.push('بيانات التسجيل في الملف الشخصي (users) غير مكتملة (الاسم، الولاية، الجهة، وسيلة التواصل)');
       }
       if (!hasRemoteProgress) {
-        unmetReasons.push('مستند التقدم progress/{uid} غير محفوظ في Firestore بعد');
+        unmetReasons.push('مستند التقدم progress/{uid} غير مؤكد بعد — اضغط «إصدار الشهادة» للجلب والمزامنة المباشرة');
       } else {
         if (!allScenariosPassed) {
           unmetReasons.push(
@@ -226,11 +284,21 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
       allScenariosPassed,
       avgScorePassed,
       scorePctValidForCert,
+      allProgressConditionsMet,
       allConditionsMet,
+      canAttemptIssue,
+      issueDisabledReason,
       unmetReasons,
       certificateUnlocked: isAlreadyIssued,
     };
-  }, [user, userProfile, certificateRecord, remoteProgress]);
+  }, [
+    user,
+    userProfile,
+    certificateRecord,
+    remoteProgress,
+    localPracticeMetrics.eligibleForCertificate,
+    issuingBusy,
+  ]);
 
   // After issuance, render strictly from Firestore certificateRecord; before issuance show preview name only
   const studentDisplayName = eligibility.certificateUnlocked
@@ -240,14 +308,35 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   const activeCertId = eligibility.certificateUnlocked ? certificateRecord!.certId : '';
 
   const handleIssueCertificate = async () => {
-    if (!eligibility.allConditionsMet || issuingBusy) return;
+    if (issuingBusy) return;
+    if (!eligibility.canAttemptIssue) {
+      setIssueError({
+        code: 'failed-precondition',
+        arabicReason:
+          eligibility.issueDisabledReason ||
+          'تعذر بدء الإصدار لأن بعض الشروط الأساسية غير مكتملة بعد.',
+        rawMessage: '',
+      });
+      return;
+    }
+
     setIssuingBusy(true);
     setIssueError(null);
     setIssueSuccessMsg(null);
     try {
-      if (progressSyncPending) {
-        await onSyncProgressNow();
+      // Sync local progress first if needed (non-blocking if server already has valid progress/{uid})
+      if (
+        !eligibility.hasRemoteProgress ||
+        !eligibility.allProgressConditionsMet ||
+        progressSyncPending ||
+        progressSyncStatus === 'error'
+      ) {
+        await onSyncProgressNow().catch((syncErr) => {
+          console.error('Pre-issue progress sync error:', syncErr);
+          return null;
+        });
       }
+      // Direct getDoc(users/{uid}) + getDoc(progress/{uid}) + atomic writeBatch(certificates + users)
       const issued = await issueCertificateAtomic();
       setIssueSuccessMsg(
         `تم إصدار الشهادة الرسمية وحفظها في Firestore برقم ${issued.certId} باسم «${issued.studentName}».`
@@ -634,11 +723,11 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
           {eligibility.isSignedIn && (
             <button
               type="button"
-              disabled={remoteProgressLoading}
+              disabled={progressSyncPending}
               onClick={() => void onSyncProgressNow()}
               className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#131C29] px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:border-sky-500 cursor-pointer disabled:opacity-60"
             >
-              {remoteProgressLoading || progressSyncPending ? (
+              {progressSyncStatus === 'syncing' || progressSyncPending ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <RotateCcw className="h-3 w-3" />
@@ -762,13 +851,33 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
             )}
 
             {/* Sync / Firestore Progress / Certificate Load Errors */}
-            {progressSyncError && (
-              <div className="flex items-start justify-between gap-2 rounded-xl border border-red-600/60 bg-red-950/40 p-3.5 text-xs text-red-100">
-                <div className="flex items-start gap-2">
+            {(progressSyncStatus === 'error' || progressSyncError) && (
+              <div
+                role="alert"
+                className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 rounded-xl border border-red-600/60 bg-red-950/40 p-3.5 text-xs text-red-100"
+              >
+                <div className="flex items-start gap-2 min-w-0">
                   <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="block text-red-200">تعذر مزامنة التقدم مع Firestore:</strong>
-                    <span>{progressSyncError}</span>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong className="text-red-200">فشل مزامنة التقدم مع Firestore</strong>
+                      {progressSyncErrorInfo?.code && (
+                        <span
+                          dir="ltr"
+                          className="rounded bg-red-900/70 border border-red-700 px-1.5 py-0.5 font-mono-tech text-[10px] font-bold text-red-200"
+                        >
+                          {progressSyncErrorInfo.code}
+                        </span>
+                      )}
+                    </div>
+                    <p className="leading-relaxed">
+                      {progressSyncErrorInfo?.arabicReason || progressSyncError}
+                    </p>
+                    {progressSyncErrorInfo?.rawMessage && (
+                      <p dir="ltr" className="font-mono-tech text-[10px] text-red-300/80 break-all">
+                        {progressSyncErrorInfo.rawMessage}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <button
@@ -871,14 +980,20 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                     },
                     {
                       label: '3. حفظ التقدم في Firestore (progress/{uid})',
-                      ok: eligibility.hasRemoteProgress,
-                      value: remoteProgressLoading
-                        ? 'جاري الجلب والمزامنة...'
+                      ok: eligibility.hasRemoteProgress && progressSyncStatus !== 'error',
+                      value: !eligibility.isSignedIn
+                        ? 'بانتظار تسجيل الدخول'
+                        : progressSyncStatus === 'error'
+                        ? `فشل (${progressSyncErrorInfo?.code || 'error'})`
+                        : progressSyncStatus === 'syncing' || progressSyncPending || remoteProgressLoading
+                        ? eligibility.hasRemoteProgress
+                          ? 'جاري تحديث المزامنة...'
+                          : 'جاري المزامنة...'
+                        : progressSyncStatus === 'synced' && eligibility.hasRemoteProgress
+                        ? 'متزامن ✓'
                         : eligibility.hasRemoteProgress
-                        ? progressSyncPending
-                          ? 'محفوظ (جاري تحديث أحدث نتيجة...)'
-                          : 'محفوظ ومؤكد'
-                        : 'غير موجود في Firestore',
+                        ? 'متزامن ✓'
+                        : 'غير موجود بعد (سيُحفظ عند الضغط)',
                     },
                     {
                       label: '4. خلو السجل من شهادة سابقة (certificateId فارغ)',
@@ -982,14 +1097,18 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                   </div>
                 </div>
 
-                {/* Explicit Atomic Issue Certificate Button + Navigation Helpers */}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {eligibility.allConditionsMet && (
+                {/* Explicit Atomic Issue Certificate Button + Visible Disabled Reason + Live Sync Status */}
+                <div className="relative z-20 pointer-events-auto space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={issuingBusy || remoteProgressLoading}
+                      disabled={issuingBusy || !eligibility.canAttemptIssue}
                       onClick={() => void handleIssueCertificate()}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#007229] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-lg shadow-emerald-950/60 hover:bg-[#008b3d] disabled:opacity-60 cursor-pointer"
+                      className={`relative z-20 pointer-events-auto inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-xs sm:text-sm font-extrabold shadow-lg transition-colors ${
+                        issuingBusy || !eligibility.canAttemptIssue
+                          ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                          : 'bg-[#007229] text-white shadow-emerald-950/60 hover:bg-[#008b3d] cursor-pointer'
+                      }`}
                     >
                       {issuingBusy ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -1000,63 +1119,100 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                         {issuingBusy ? 'جاري إصدار الشهادة...' : 'إصدار الشهادة'}
                       </span>
                     </button>
-                  )}
 
-                  {!eligibility.allScenariosPassed && (
-                    <button
-                      type="button"
-                      onClick={onGoToSimulator}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
-                    >
-                      <Plane className="h-3.5 w-3.5" />
-                      <span>الانتقال إلى محاكاة الطيران</span>
-                    </button>
-                  )}
+                    {!eligibility.allScenariosPassed && (
+                      <button
+                        type="button"
+                        onClick={onGoToSimulator}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
+                      >
+                        <Plane className="h-3.5 w-3.5" />
+                        <span>الانتقال إلى محاكاة الطيران</span>
+                      </button>
+                    )}
 
-                  {!eligibility.finalExamPassed && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenLesson(10)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-600/70 bg-sky-950/50 px-3.5 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>فتح الاختبار النهائي (الفصل 10)</span>
-                    </button>
-                  )}
+                    {!eligibility.finalExamPassed && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLesson(10)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-600/70 bg-sky-950/50 px-3.5 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>فتح الاختبار النهائي (الفصل 10)</span>
+                      </button>
+                    )}
 
-                  {(!user || !eligibility.isProfileComplete) && (
-                    <>
-                      {!user ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openAuthModal('login')}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#0B111A] px-3.5 py-2 text-xs font-semibold text-white hover:border-slate-400 cursor-pointer"
-                          >
-                            <LogIn className="h-3.5 w-3.5" />
-                            <span>تسجيل الدخول</span>
-                          </button>
+                    {(!user || !eligibility.isProfileComplete) && (
+                      <>
+                        {!user ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openAuthModal('login')}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#0B111A] px-3.5 py-2 text-xs font-semibold text-white hover:border-slate-400 cursor-pointer"
+                            >
+                              <LogIn className="h-3.5 w-3.5" />
+                              <span>تسجيل الدخول</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openAuthModal('register')}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              <span>إنشاء حساب</span>
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
                             onClick={() => openAuthModal('register')}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
                           >
-                            <UserPlus className="h-3.5 w-3.5" />
-                            <span>إنشاء حساب</span>
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <span>إكمال بيانات التسجيل</span>
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => openAuthModal('register')}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#007229] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#008b3d] cursor-pointer"
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          <span>إكمال بيانات التسجيل</span>
-                        </button>
-                      )}
-                    </>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Exact disabled reason directly under the button */}
+                  {!eligibility.canAttemptIssue && eligibility.issueDisabledReason ? (
+                    <p className="text-[11px] font-medium text-amber-300 leading-relaxed">
+                      <strong>سبب تعطيل زر الإصدار:</strong> {eligibility.issueDisabledReason}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] font-medium text-emerald-300 leading-relaxed">
+                      الزر مفعّل: عند الضغط سيتم جلب مستندات Firestore مباشرة (getDoc)، التحقق من الشروط، ثم إصدار الشهادة وربطها ذرّياً (writeBatch).
+                    </p>
                   )}
+
+                  {/* Explicit Live Firestore Sync Status Badge */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0B111A]/90 px-3 py-2 text-[11px]">
+                    <span className="text-slate-300 font-semibold">
+                      حالة المزامنة مع Firestore:
+                    </span>
+                    <span
+                      className={`font-mono-tech font-bold ${
+                        !eligibility.isSignedIn
+                          ? 'text-slate-400'
+                          : progressSyncStatus === 'error'
+                          ? 'text-red-400'
+                          : progressSyncStatus === 'syncing' || progressSyncPending
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {!eligibility.isSignedIn
+                        ? 'بانتظار تسجيل الدخول'
+                        : progressSyncStatus === 'error'
+                        ? `فشل (${progressSyncErrorInfo?.code || 'unknown'})`
+                        : progressSyncStatus === 'syncing' || progressSyncPending
+                        ? 'جاري'
+                        : 'متزامن ✓'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Real Firestore Issuance Error Code & Arabic Explanation */}

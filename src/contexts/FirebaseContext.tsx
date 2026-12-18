@@ -13,11 +13,10 @@ import {
 import {
   doc,
   getDoc,
-  getDocFromServer,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { ADMIN_EMAIL, CERT_ID_REGEX, generateCertIdForUid } from '../config/admin';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
@@ -224,7 +223,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const userPath = `users/${uid}`;
     const userRef = doc(db, 'users', uid);
     try {
-      const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+      const snap = await getDoc(userRef);
       if (!snap.exists()) {
         setUserProfile(null);
         setCertificateRecord(null);
@@ -237,7 +236,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setCertificateLoading(true);
         const certRef = doc(db, 'certificates', profile.certificateId);
         try {
-          const certSnap = await getDocFromServer(certRef).catch(() => getDoc(certRef));
+          const certSnap = await getDoc(certRef);
           if (certSnap.exists()) {
             const raw = certSnap.data() as Record<string, unknown>;
             setCertificateRecord({
@@ -384,12 +383,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return newProfile;
         } else {
           const prev = existingSnap.data() as UserProfileRecord;
+          const nextEmail = (currentUser.email ?? prev.email ?? '').slice(0, 120);
           await updateDoc(ref, {
             fullName: clean.fullName,
             state: clean.state,
             organization: clean.organization,
             contact: clean.contact,
-            email: (currentUser.email ?? prev.email ?? '').slice(0, 120),
+            email: nextEmail,
             updatedAt: serverTimestamp(),
           });
           const updated: UserProfileRecord = {
@@ -398,6 +398,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             state: clean.state,
             organization: clean.organization,
             contact: clean.contact,
+            email: nextEmail,
           };
           setUserProfile(updated);
           return updated;
@@ -409,9 +410,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     []
   );
 
-  // Direct Spark-plan atomic certificate issuance via runTransaction (certificates/{certId} + users/{uid})
-  // Reads progress/{uid} & users/{uid} inside the transaction, verifies every firestore.rules condition literally,
-  // commits atomically, then reloads the persisted certificate record directly from Firestore.
+  // Direct Spark-plan atomic certificate issuance via getDoc + writeBatch (certificates/{certId} + users/{uid})
+  // Fetches users/{uid} and progress/{uid} directly with getDoc, verifies every firestore.rules condition literally,
+  // commits writeBatch atomically, then reloads the persisted certificate record directly from Firestore.
   const issueCertificateAtomic = useCallback(async (): Promise<CertificateRecord> => {
     const currentUser = auth.currentUser;
     if (!currentUser) {
@@ -427,24 +428,20 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const primaryCertId = generateCertIdForUid(uid);
 
     try {
-      const issuedCertId = await runTransaction(db, async (transaction) => {
-        const userSnap = await transaction.get(userRef);
-        const progressSnap = await transaction.get(progressRef);
+      const [userSnap, progressSnap] = await Promise.all([getDoc(userRef), getDoc(progressRef)]);
 
-        if (!userSnap.exists()) {
-          throw new CertificateIssuanceError(
-            'not-found',
-            'ملف التسجيل (users) غير موجود في Firestore. أكمل بيانات التسجيل أولاً.'
-          );
-        }
+      if (!userSnap.exists()) {
+        throw new CertificateIssuanceError(
+          'not-found',
+          'ملف التسجيل (users) غير موجود في Firestore. أكمل بيانات التسجيل أولاً.'
+        );
+      }
 
-        const profile = userSnap.data() as UserProfileRecord;
+      const profile = userSnap.data() as UserProfileRecord;
 
-        // If already issued in users/{uid}, return existing certificateId so caller loads it from Firestore
-        if (profile.certificateId) {
-          return profile.certificateId;
-        }
+      let targetCertId = profile.certificateId;
 
+      if (!targetCertId) {
         if (profile.passedCertificate !== false) {
           throw new CertificateIssuanceError(
             'failed-precondition',
@@ -502,15 +499,18 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           );
         }
 
-        const safeOverall = Math.max(0, Math.min(100, Math.round(Number(remoteProg.overallPct ?? 0))));
+        const safeOverall = Math.max(
+          0,
+          Math.min(100, Math.round(Number(remoteProg.overallPct ?? 0)))
+        );
 
         let candidateCertId = primaryCertId;
         let certRef = doc(db, 'certificates', candidateCertId);
-        const primaryCertSnap = await transaction.get(certRef);
+        const primaryCertSnap = await getDoc(certRef);
         if (primaryCertSnap.exists()) {
           candidateCertId = generateRandomCertId();
           certRef = doc(db, 'certificates', candidateCertId);
-          const fallbackSnap = await transaction.get(certRef);
+          const fallbackSnap = await getDoc(certRef);
           if (fallbackSnap.exists()) {
             throw new CertificateIssuanceError(
               'already-exists',
@@ -528,7 +528,8 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         const issuedDateLabel = formatArabicIssuedDateLabel();
 
-        transaction.set(certRef, {
+        const batch = writeBatch(db);
+        batch.set(certRef, {
           certId: candidateCertId,
           studentName: cleanName,
           scorePct: safeScorePct,
@@ -536,32 +537,29 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           status: 'valid',
           issuedAt: serverTimestamp(),
         });
-
-        transaction.update(userRef, {
+        batch.update(userRef, {
           certificateId: candidateCertId,
           overallScore: safeOverall,
           passedCertificate: true,
           updatedAt: serverTimestamp(),
         });
+        await batch.commit();
+        targetCertId = candidateCertId;
+      }
 
-        return candidateCertId;
-      });
-
-      // Strictly reload persisted certificate & user profile from Firestore server (no local fabrication)
-      const persistedCertRef = doc(db, 'certificates', issuedCertId);
-      const persistedCertSnap = await getDocFromServer(persistedCertRef).catch(() =>
-        getDoc(persistedCertRef)
-      );
+      // Strictly reload persisted certificate & user profile from Firestore (no local fabrication)
+      const persistedCertRef = doc(db, 'certificates', targetCertId);
+      const persistedCertSnap = await getDoc(persistedCertRef);
       if (!persistedCertSnap.exists()) {
         throw new CertificateIssuanceError(
           'not-found',
-          `تمت المعاملة لكن تعذر قراءة الشهادة (${issuedCertId}) من Firestore بعد الحفظ.`
+          `تمت المعاملة لكن تعذر قراءة الشهادة (${targetCertId}) من Firestore بعد الحفظ.`
         );
       }
 
       const raw = persistedCertSnap.data() as Record<string, unknown>;
       const loadedCert: CertificateRecord = {
-        certId: String(raw.certId ?? issuedCertId),
+        certId: String(raw.certId ?? targetCertId),
         studentName: String(raw.studentName ?? ''),
         scorePct: Number(raw.scorePct ?? 0),
         issuedDateLabel: String(raw.issuedDateLabel ?? ''),
@@ -571,8 +569,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setCertificateRecord(loadedCert);
       setCertificateError(null);
 
-      // Refresh users/{uid} from Firestore server as well
-      const updatedUserSnap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+      const updatedUserSnap = await getDoc(userRef);
       if (updatedUserSnap.exists()) {
         setUserProfile(updatedUserSnap.data() as UserProfileRecord);
       }

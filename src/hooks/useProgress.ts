@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   doc,
   getDoc,
-  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -298,12 +297,22 @@ function remoteDocToLocalState(
   };
 }
 
+export type ProgressSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+export interface ProgressSyncErrorInfo {
+  code: string;
+  arabicReason: string;
+  rawMessage: string;
+}
+
 export function useProgress() {
   const [progress, setProgress] = useState<StudentProgressState>(loadInitialProgress);
   const [remoteProgress, setRemoteProgress] = useState<FirestoreProgressRecord | null>(null);
   const [remoteProgressLoading, setRemoteProgressLoading] = useState(false);
   const [progressSyncPending, setProgressSyncPending] = useState(false);
+  const [progressSyncStatus, setProgressSyncStatus] = useState<ProgressSyncStatus>('idle');
   const [progressSyncError, setProgressSyncError] = useState<string | null>(null);
+  const [progressSyncErrorInfo, setProgressSyncErrorInfo] = useState<ProgressSyncErrorInfo | null>(null);
 
   const { user, authReady, userProfile } = useFirebase();
 
@@ -312,6 +321,10 @@ export function useProgress() {
   const lastSavedSignatureRef = useRef<string>('');
   const progressRef = useRef<StudentProgressState>(progress);
   progressRef.current = progress;
+  const profileFullNameRef = useRef<string>(userProfile?.fullName ?? '');
+  profileFullNameRef.current = userProfile?.fullName ?? '';
+  const migratedFromLocalRef = useRef<boolean>(false);
+  migratedFromLocalRef.current = Boolean(remoteProgress?.migratedFromLocal);
 
   // Persist local cache for offline & guest browsing
   useEffect(() => {
@@ -322,7 +335,7 @@ export function useProgress() {
     }
   }, [progress]);
 
-  // Build blueprint-compliant Firestore progress payload matching isValidProgress in firestore.rules
+  // Build blueprint-compliant Firestore progress payload matching isValidProgress in firestore.rules literally
   const buildRemotePayload = useCallback(
     (uid: string, state: StudentProgressState, migratedFromLocal: boolean) => {
       const metrics = computeProgressMetrics(state);
@@ -330,10 +343,23 @@ export function useProgress() {
       ALL_LESSONS.forEach((lesson) => {
         const v = getChapterProgress(state.chapters, lesson.id);
         if (!v) return;
+        const cleanAnswers: Record<string, number> = {};
+        if (v.quizAnswers && typeof v.quizAnswers === 'object') {
+          Object.entries(v.quizAnswers).forEach(([qId, ansIdx]) => {
+            if (typeof ansIdx === 'number' && Number.isFinite(ansIdx)) {
+              cleanAnswers[qId] = ansIdx;
+            }
+          });
+        }
         compactChapters[String(lesson.id)] = {
-          completedStepIds: (v.completedStepIds ?? []).slice(0, 30),
-          quizAnswers: v.quizAnswers ?? {},
-          quizScore: v.quizScore ?? null,
+          completedStepIds: (Array.isArray(v.completedStepIds) ? v.completedStepIds : [])
+            .filter((s): s is string => typeof s === 'string')
+            .slice(0, 30),
+          quizAnswers: cleanAnswers,
+          quizScore:
+            typeof v.quizScore === 'number' && Number.isFinite(v.quizScore)
+              ? Math.max(0, Math.min(100, Math.round(v.quizScore)))
+              : null,
           quizSubmitted: Boolean(v.quizSubmitted),
         };
       });
@@ -341,41 +367,56 @@ export function useProgress() {
       const compactScenarios: Partial<Record<SimulatorScenarioId, number>> = {};
       REQUIRED_SCENARIOS.forEach((id) => {
         const val = state.simulatorScenarios?.[id];
-        if (typeof val === 'number' && !Number.isNaN(val)) {
+        if (typeof val === 'number' && Number.isFinite(val)) {
           compactScenarios[id] = Math.max(0, Math.min(100, Math.round(val)));
         }
       });
 
+      const cleanAttempts: SimulatorAttempt[] = (
+        Array.isArray(state.simulatorAttempts) ? state.simulatorAttempts : []
+      )
+        .filter((a): a is SimulatorAttempt => Boolean(a && typeof a === 'object' && !Array.isArray(a)))
+        .slice(0, 12)
+        .map((a) => ({
+          id: String(a.id ?? ''),
+          scenarioId: a.scenarioId,
+          scenarioTitle: String(a.scenarioTitle ?? a.scenarioId ?? ''),
+          score: Math.max(0, Math.min(100, Math.round(Number(a.score) || 0))),
+          stars: a.stars === 3 ? 3 : a.stars === 2 ? 2 : 1,
+          passed: Boolean(a.passed),
+          timestamp: String(a.timestamp ?? new Date().toISOString()),
+        }));
+
       return {
         uid,
-        studentName: (userProfile?.fullName || state.studentName || '').trim().slice(0, 100),
+        studentName: (profileFullNameRef.current || state.studentName || '').trim().slice(0, 100),
         chapters: compactChapters,
         simulatorCompleted: Boolean(state.simulatorCompleted),
         simulatorScenarios: compactScenarios,
-        simulatorAttempts: (state.simulatorAttempts ?? [])
-          .filter((a) => Boolean(a && typeof a === 'object'))
-          .slice(0, 12),
-        overallPct: metrics.overallPct,
-        simulatorAvgScore: metrics.simulatorAvgScore,
-        passedScenariosCount: metrics.passedScenariosCount,
+        simulatorAttempts: cleanAttempts,
+        overallPct: Math.max(0, Math.min(100, Math.round(metrics.overallPct))),
+        simulatorAvgScore: Math.max(0, Math.min(100, Math.round(metrics.simulatorAvgScore))),
+        passedScenariosCount: Math.max(0, Math.min(5, Math.round(metrics.passedScenariosCount))),
         lastVisitedLessonId: Math.min(10, Math.max(1, Math.round(Number(state.lastVisitedLessonId) || 1))),
         migratedFromLocal: Boolean(migratedFromLocal),
       };
     },
-    [userProfile?.fullName]
+    []
   );
 
   // Explicit immediate sync + read-back from Firestore progress/{uid}
   const syncProgressNow = useCallback(
     async (overrideState?: StudentProgressState): Promise<FirestoreProgressRecord | null> => {
-      if (!user || syncedUidRef.current !== user.uid) return null;
+      if (!user) return null;
       const uid = user.uid;
       const stateToSave = overrideState ?? progressRef.current;
-      const payload = buildRemotePayload(uid, stateToSave, Boolean(remoteProgress?.migratedFromLocal));
+      const payload = buildRemotePayload(uid, stateToSave, migratedFromLocalRef.current);
       const docRef = doc(db, 'progress', uid);
 
       setProgressSyncPending(true);
+      setProgressSyncStatus('syncing');
       setProgressSyncError(null);
+      setProgressSyncErrorInfo(null);
       try {
         await setDoc(docRef, {
           ...payload,
@@ -383,24 +424,28 @@ export function useProgress() {
         });
         lastSavedSignatureRef.current = JSON.stringify(payload);
 
-        const freshSnap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+        const freshSnap = await getDoc(docRef);
         if (freshSnap.exists()) {
           const confirmed = freshSnap.data() as FirestoreProgressRecord;
           setRemoteProgress(confirmed);
+          setProgressSyncStatus('synced');
           setProgressSyncPending(false);
           return confirmed;
         }
+        setProgressSyncStatus('synced');
         setProgressSyncPending(false);
         return null;
       } catch (err) {
         const parsed = parseFirestoreIssuanceError(err);
         console.error('Progress sync failed:', parsed, err);
         setProgressSyncError(`${parsed.code}: ${parsed.arabicReason}`);
+        setProgressSyncErrorInfo(parsed);
+        setProgressSyncStatus('error');
         setProgressSyncPending(false);
         return null;
       }
     },
-    [user, buildRemotePayload, remoteProgress?.migratedFromLocal]
+    [user, buildRemotePayload]
   );
 
   // One-time load & local-data migration on sign-in, plus live server snapshot & clean sign-out reset
@@ -413,7 +458,9 @@ export function useProgress() {
       setRemoteProgress(null);
       setRemoteProgressLoading(false);
       setProgressSyncPending(false);
+      setProgressSyncStatus('idle');
       setProgressSyncError(null);
+      setProgressSyncErrorInfo(null);
       if (wasSignedInRef.current) {
         wasSignedInRef.current = false;
         try {
@@ -432,9 +479,8 @@ export function useProgress() {
     wasSignedInRef.current = true;
     const uid = user.uid;
     let cancelled = false;
-
-    // Live listener strictly tracking confirmed server state of progress/{uid}
     const progressDocRef = doc(db, 'progress', uid);
+
     const unsubscribe = onSnapshot(
       progressDocRef,
       { includeMetadataChanges: true },
@@ -443,6 +489,8 @@ export function useProgress() {
         if (snap.exists() && !snap.metadata.hasPendingWrites) {
           setRemoteProgress(snap.data() as FirestoreProgressRecord);
           setProgressSyncError(null);
+          setProgressSyncErrorInfo(null);
+          setProgressSyncStatus('synced');
         } else if (!snap.exists() && !snap.metadata.fromCache) {
           setRemoteProgress(null);
         }
@@ -452,15 +500,19 @@ export function useProgress() {
         const parsed = parseFirestoreIssuanceError(err);
         console.error('Progress snapshot error:', parsed, err);
         setProgressSyncError(`${parsed.code}: ${parsed.arabicReason}`);
+        setProgressSyncErrorInfo(parsed);
+        setProgressSyncStatus('error');
       }
     );
 
     if (syncedUidRef.current !== uid) {
       const syncInitial = async () => {
         setRemoteProgressLoading(true);
+        setProgressSyncStatus('syncing');
         setProgressSyncError(null);
+        setProgressSyncErrorInfo(null);
         try {
-          const snap = await getDocFromServer(progressDocRef).catch(() => getDoc(progressDocRef));
+          const snap = await getDoc(progressDocRef);
           if (cancelled) return;
 
           const remoteData = snap.exists()
@@ -476,11 +528,10 @@ export function useProgress() {
           const hasLocalActivity = hasLocalWork || localSnapshot.lastVisitedLessonId > 1;
 
           const merged = mergeProgressStates(localSnapshot, remoteData, hasLocalActivity);
-          if (!merged.studentName && userProfile?.fullName) {
-            merged.studentName = userProfile.fullName;
+          if (!merged.studentName && profileFullNameRef.current) {
+            merged.studentName = profileFullNameRef.current;
           }
 
-          syncedUidRef.current = uid;
           setProgress(merged);
 
           const payload = buildRemotePayload(
@@ -488,27 +539,33 @@ export function useProgress() {
             merged,
             Boolean(remoteData?.migratedFromLocal || hasLocalWork)
           );
-          lastSavedSignatureRef.current = JSON.stringify(payload);
 
           if (!snap.exists() || hasLocalActivity) {
             await setDoc(progressDocRef, {
               ...payload,
               updatedAt: serverTimestamp(),
             });
-            const confirmedSnap = await getDocFromServer(progressDocRef).catch(() =>
-              getDoc(progressDocRef)
-            );
+            lastSavedSignatureRef.current = JSON.stringify(payload);
+            const confirmedSnap = await getDoc(progressDocRef);
             if (!cancelled && confirmedSnap.exists()) {
               setRemoteProgress(confirmedSnap.data() as FirestoreProgressRecord);
             }
           } else if (remoteData) {
+            lastSavedSignatureRef.current = JSON.stringify(payload);
             setRemoteProgress(remoteData);
+          }
+
+          if (!cancelled) {
+            syncedUidRef.current = uid;
+            setProgressSyncStatus('synced');
           }
         } catch (err) {
           if (!cancelled) {
             const parsed = parseFirestoreIssuanceError(err);
             console.error('Initial progress migration error:', parsed, err);
             setProgressSyncError(`${parsed.code}: ${parsed.arabicReason}`);
+            setProgressSyncErrorInfo(parsed);
+            setProgressSyncStatus('error');
           }
         } finally {
           if (!cancelled) {
@@ -518,20 +575,22 @@ export function useProgress() {
       };
 
       void syncInitial();
+    } else {
+      setRemoteProgressLoading(false);
     }
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [authReady, user, userProfile?.fullName, buildRemotePayload]);
+  }, [authReady, user, buildRemotePayload]);
 
   // Fast sync to Firestore whenever signed-in progress changes
   useEffect(() => {
     if (!authReady || !user || syncedUidRef.current !== user.uid) return;
 
     const uid = user.uid;
-    const payload = buildRemotePayload(uid, progress, Boolean(remoteProgress?.migratedFromLocal));
+    const payload = buildRemotePayload(uid, progress, migratedFromLocalRef.current);
     const sig = JSON.stringify(payload);
     if (sig === lastSavedSignatureRef.current) {
       setProgressSyncPending(false);
@@ -539,6 +598,7 @@ export function useProgress() {
     }
 
     setProgressSyncPending(true);
+    setProgressSyncStatus('syncing');
     const timer = window.setTimeout(async () => {
       try {
         await setDoc(doc(db, 'progress', uid), {
@@ -546,24 +606,26 @@ export function useProgress() {
           updatedAt: serverTimestamp(),
         });
         lastSavedSignatureRef.current = sig;
-        const confirmed = await getDocFromServer(doc(db, 'progress', uid)).catch(() =>
-          getDoc(doc(db, 'progress', uid))
-        );
+        const confirmed = await getDoc(doc(db, 'progress', uid));
         if (confirmed.exists()) {
           setRemoteProgress(confirmed.data() as FirestoreProgressRecord);
         }
         setProgressSyncError(null);
+        setProgressSyncErrorInfo(null);
+        setProgressSyncStatus('synced');
       } catch (err) {
         const parsed = parseFirestoreIssuanceError(err);
         console.error('Progress sync warning:', parsed, err);
         setProgressSyncError(`${parsed.code}: ${parsed.arabicReason}`);
+        setProgressSyncErrorInfo(parsed);
+        setProgressSyncStatus('error');
       } finally {
         setProgressSyncPending(false);
       }
     }, 450);
 
     return () => window.clearTimeout(timer);
-  }, [authReady, user, progress, buildRemotePayload, remoteProgress?.migratedFromLocal]);
+  }, [authReady, user, progress, buildRemotePayload]);
 
   const setStudentName = useCallback((name: string) => {
     setProgress((prev) => ({
@@ -758,7 +820,9 @@ export function useProgress() {
     remoteProgress,
     remoteProgressLoading,
     progressSyncPending,
+    progressSyncStatus,
     progressSyncError,
+    progressSyncErrorInfo,
     syncProgressNow,
     setStudentName,
     setDeveloperAvatar,
